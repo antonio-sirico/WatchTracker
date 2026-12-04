@@ -82,7 +82,7 @@ class BackupServiceTest {
 
         assertThat(added).isEqualTo(1); // l'episodio 2 c'era già, il 3 è nuovo
         assertThat(target.watchedCount()).isEqualTo(3);
-        assertThat(target.getStatus()).isEqualTo(WatchStatus.COMPLETATO); // stato più avanzato conservato
+        assertThat(target.getStatus()).isEqualTo(WatchStatus.IN_CORSO); // 3 episodi su 4
         assertThat(target.getRating()).isEqualTo(5); // rating più recente
         assertThat(target.getReview()).isEqualTo("Recensione più recente");
     }

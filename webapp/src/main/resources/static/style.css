@@ -189,11 +189,12 @@ form.search input {
 .status.IN_CORSO { color: var(--st-in-corso); }
 .status.COMPLETATO { color: var(--st-completato); }
 .status.ABBANDONATO { color: var(--st-abbandonato); }
-select.status-select { border-left: 6px solid var(--border); }
-select.status-select.DA_VEDERE { border-left-color: var(--st-da-vedere); }
-select.status-select.IN_CORSO { border-left-color: var(--st-in-corso); }
-select.status-select.COMPLETATO { border-left-color: var(--st-completato); }
-select.status-select.ABBANDONATO { border-left-color: var(--st-abbandonato); }
+button.abandon { display: inline-flex; align-items: center; gap: 7px; background: #c62828; color: #fff; border: 1px solid #c62828; }
+button.abandon:hover { background: #a91f1f; border-color: #a91f1f; }
+.stop-icon { width: 10px; height: 10px; border-radius: 1px; background: currentColor; }
+.film-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.card.abandoned { opacity: .6; }
+.card.abandoned:hover { opacity: 1; }
 
 .progress { height: 6px; background: var(--surface-2); border-radius: 999px; overflow: hidden; }
 .progress > span { display: block; height: 100%; background: var(--st-in-corso); }
@@ -293,6 +294,8 @@ dialog .close {
   accent-color: var(--st-completato);
 }
 .season summary .muted { font-size: .85rem; }
+.season summary .chevron { width: 9px; height: 9px; flex: none; margin: 0 4px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: translateY(-3px) rotate(45deg); }
+.season[open] summary .chevron { transform: translateY(3px) rotate(-135deg); }
 .episodes { margin: 0; padding: 0; list-style: none; max-height: 280px; overflow: auto; }
 .episode {
   display: flex;

@@ -75,15 +75,16 @@ public class StatsService {
                 if (e.getCompletedAt() != null) {
                     byMonth.merge(MONTH.format(e.getCompletedAt().atZone(ZoneId.systemDefault())), 1, Integer::sum);
                 }
-                // RF 3.14
-                if (e.getRating() != null) {
-                    ratings.add(e.getRating());
-                    ratingsByType.computeIfAbsent(e.getType(), t -> new ArrayList<>()).add(e.getRating());
-                }
             }
 
-            // RF 3.15
-            if (e.isSeries() && e.getStatus() == WatchStatus.IN_CORSO && e.getContinuation() != null
+            // RF 3.14: il rating resta anche se una serie torna In corso per un nuovo episodio
+            if (e.getRating() != null) {
+                ratings.add(e.getRating());
+                ratingsByType.computeIfAbsent(e.getType(), t -> new ArrayList<>()).add(e.getRating());
+            }
+
+            // RF 3.15: anche le serie Completate che proseguono (visti tutti gli episodi usciti)
+            if (e.isSeries() && (e.getStatus() == WatchStatus.IN_CORSO || completed) && e.getContinuation() != null
                     && (e.getContinuation() == Continuation.Status.PROSSIMAMENTE
                         || e.getContinuation() == Continuation.Status.DATA)) {
                 Continuation c = new Continuation(e.getContinuation(), e.getNextEpisodeDate());

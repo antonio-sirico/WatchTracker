@@ -56,7 +56,6 @@ class LibraryFlowTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.added").value(true))
-                .andExpect(jsonPath("$.allWatched").value(false))
                 .andExpect(jsonPath("$.changed").value(1))
                 .andExpect(jsonPath("$.entry.status").value("IN_CORSO"))
                 .andExpect(jsonPath("$.entry.watchedEpisodes").value(1))
@@ -72,7 +71,7 @@ class LibraryFlowTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message").value(RatingRequest.NOT_COMPLETED));
 
-        // UC-14 + UC-16: episodi 2–4 in un'unica operazione; tutti visti -> proposta di completamento
+        // UC-14 + UC-16: episodi 2–4 in un'unica operazione; tutti visti -> Completato in automatico
         mvc.perform(post("/api/library/episodes").session(antonio).contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"source":"MAL","externalId":"21","watched":true,
@@ -81,8 +80,7 @@ class LibraryFlowTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.added").value(false))
                 .andExpect(jsonPath("$.changed").value(3))
-                .andExpect(jsonPath("$.allWatched").value(true))
-                .andExpect(jsonPath("$.entry.status").value("IN_CORSO"));
+                .andExpect(jsonPath("$.entry.status").value("COMPLETATO"));
 
         // UC-13 E1: annullare un contrassegno
         mvc.perform(post("/api/library/episodes").session(antonio).contentType(MediaType.APPLICATION_JSON)
@@ -90,19 +88,20 @@ class LibraryFlowTest {
                                 {"source":"MAL","externalId":"21","watched":false,"episodes":[{"season":1,"episode":4}]}
                                 """))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.entry.status").value("IN_CORSO"))
                 .andExpect(jsonPath("$.entry.watchedEpisodes").value(3));
         mvc.perform(post("/api/library/episodes").session(antonio).contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"source":"MAL","externalId":"21","watched":true,"episodes":[{"season":1,"episode":4}]}
                                 """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.allWatched").value(true));
+                .andExpect(jsonPath("$.entry.status").value("COMPLETATO"))
+                .andExpect(jsonPath("$.entry.completedAt").exists());
 
-        // UC-16 passo 2: conferma del completamento, poi rating e recensione (UC-17)
+        // UC-17: rating e recensione; lo stato non si imposta più a mano
         mvc.perform(patch("/api/library/" + entryId + "/status").session(antonio).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"status\":\"COMPLETATO\"}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.completedAt").exists());
+                        .content("{\"status\":\"DA_VEDERE\"}"))
+                .andExpect(status().is4xxClientError());
         mvc.perform(put("/api/library/" + entryId + "/rating").session(antonio).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"rating\":5,\"review\":\"corta\"}"))
                 .andExpect(status().isBadRequest())
@@ -130,9 +129,13 @@ class LibraryFlowTest {
                 filmId = n.path("id").asLong();
             }
         }
-        mvc.perform(patch("/api/library/" + filmId + "/status").session(antonio).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"status\":\"COMPLETATO\"}"))
-                .andExpect(status().isOk());
+        mvc.perform(post("/api/library/" + filmId + "/abandon").session(antonio)).andExpect(status().isBadRequest());
+        for (boolean watched : new boolean[] {true, false, true}) {
+            mvc.perform(post("/api/library/film").session(antonio).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"source\":\"TMDB_MOVIE\",\"externalId\":\"550\",\"watched\":" + watched + "}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.entry.status").value(watched ? "COMPLETATO" : "DA_VEDERE"));
+        }
 
         // UC-19: dashboard
         mvc.perform(get("/api/stats").session(antonio))
@@ -142,7 +145,7 @@ class LibraryFlowTest {
                 .andExpect(jsonPath("$.watchTimeLabel").value("3 ore e 55 minuti"))
                 .andExpect(jsonPath("$.averageRating").value(5.0))
                 .andExpect(jsonPath("$.favoriteGenres[0]").value("Action"))
-                .andExpect(jsonPath("$.waiting").isEmpty());
+                .andExpect(jsonPath("$.waiting[0].title").value("One Piece"));
 
         // UC-08 E1: profilo privato -> non disponibile, anche per il proprietario
         mvc.perform(get("/api/profiles/antonio")).andExpect(status().isNotFound());
@@ -214,6 +217,27 @@ class LibraryFlowTest {
                         .content("{\"format\":\"altro\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fields.file").value(BackupService.INVALID));
+
+        // UC-12: si abbandona solo una serie in corso; per riprendere basta un episodio
+        MvcResult added = mvc.perform(post("/api/library").session(martina).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"source\":\"TMDB_TV\",\"externalId\":\"66732\"}"))
+                .andExpect(status().isCreated()).andReturn();
+        String abandon = "/api/library/"
+                + mapper.readTree(added.getResponse().getContentAsString()).path("id").asLong() + "/abandon";
+        mvc.perform(post(abandon).session(martina)).andExpect(status().isConflict());
+        String first = """
+                {"source":"TMDB_TV","externalId":"66732","watched":true,"episodes":[{"season":1,"episode":1}]}
+                """;
+        mvc.perform(post("/api/library/episodes").session(martina).contentType(MediaType.APPLICATION_JSON).content(first))
+                .andExpect(status().isOk());
+        mvc.perform(post(abandon).session(martina))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ABBANDONATO"));
+        mvc.perform(post("/api/library/episodes").session(martina).contentType(MediaType.APPLICATION_JSON)
+                        .content(first.replace("\"episode\":1", "\"episode\":2")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.entry.status").value("IN_CORSO"));
+        mvc.perform(post("/api/library/" + entryId + "/abandon").session(antonio)).andExpect(status().isConflict());
 
         // RF 2.11: la rimozione elimina anche avanzamento, rating e recensione
         mvc.perform(delete("/api/library/" + entryId).session(antonio)).andExpect(status().isNoContent());

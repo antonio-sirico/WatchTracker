@@ -80,9 +80,10 @@ valido, il messaggio previsto dalla tabella dei dati del caso d'uso (eccezione c
 | GET | `/api/library` | RF 2.8 / UC-11 | elenco con stato, avanzamento, rating (filtri e ordinamento lato client) |
 | GET | `/api/library/entry?source=&externalId=` | UC-07 | voce di libreria di un contenuto con gli episodi visti, 404 se assente |
 | POST | `/api/library` | RF 2.5, 2.6 / UC-10 | `{source, externalId}`; i dati sono letti dal catalogo; stato iniziale `DA_VEDERE` |
-| PATCH | `/api/library/{id}/status` | RF 2.7, 3.1 / UC-12 | `{status}` in `DA_VEDERE`, `IN_CORSO`, `COMPLETATO`, `ABBANDONATO` |
+| POST | `/api/library/{id}/abandon` | RF 2.7 / UC-12 | porta in `ABBANDONATO` una serie in corso con almeno un episodio visto; gli altri stati sono calcolati dal sistema |
+| POST | `/api/library/film` | RF 3.1 | `{source, externalId, watched}`; film visto o non visto, inserito in libreria se assente |
 | DELETE | `/api/library/{id}` | RF 2.11 / UC-12 | elimina anche avanzamento, rating e recensione |
-| POST | `/api/library/episodes` | RF 3.3–3.6, 3.17, 3.18 / UC-13–16 | `{source, externalId, episodes:[{season, episode}], watched}`; inserisce in libreria se assente; risposta `{entry, added, allWatched, changed}` |
+| POST | `/api/library/episodes` | RF 3.3–3.6, 3.17, 3.18 / UC-13–15 | `{source, externalId, episodes:[{season, episode}], watched}`; inserisce in libreria se assente; risposta `{entry, added, changed}` |
 | PUT | `/api/library/{id}/rating` | RF 3.8, 3.9 / UC-17 | `{rating 1–5, review?}`; solo contenuti `COMPLETATO` |
 | DELETE | `/api/library/{id}/rating?review=` | UC-17 E4 | rimuove il rating e, se `review=true`, anche la recensione |
 | PUT / DELETE | `/api/library/{id}/review` | RF 3.16 / UC-18 | `{review}` |

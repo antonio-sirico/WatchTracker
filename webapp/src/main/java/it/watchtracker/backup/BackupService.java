@@ -155,12 +155,13 @@ public class BackupService {
                         b.seasonCount(), b.episodeCount(), b.continuation(), b.nextEpisodeDate());
                 target.setStatus(b.status());
                 target.restoreRating(b.rating(), b.ratedAt(), b.review(), b.reviewUpdatedAt());
-                target.restoreTimestamps(b.addedAt(), b.updatedAt(), b.completedAt());
                 for (BackupFile.WatchedEpisode w : b.watchedOrEmpty()) {
                     if (target.markWatched(new EpisodeRef(w.season(), w.episode()), w.watchedAt())) {
                         episodes++;
                     }
                 }
+                recalculate(target);
+                target.restoreTimestamps(b.addedAt(), b.updatedAt(), b.completedAt());
                 imported++;
             } else {
                 episodes += merge(target, b);
@@ -193,6 +194,7 @@ public class BackupService {
         if (rankBackup > rankTarget || (rankBackup == rankTarget && backupNewer)) {
             target.setStatus(b.status());
         }
+        recalculate(target);
         if (target.getCompletedAt() == null && b.completedAt() != null) {
             target.setCompletedAt(b.completedAt());
         }
@@ -205,6 +207,13 @@ public class BackupService {
         }
         target.touch(b.updatedAt());
         return added;
+    }
+
+    /** Lo stato dipende dagli episodi visti, quindi si ricalcola anche dopo l'importazione. */
+    private static void recalculate(LibraryEntry entry) {
+        if (entry.availableEpisodes() != null || !entry.isSeries()) {
+            entry.recalculateStatus();
+        }
     }
 
     /** Ordine di avanzamento degli stati: Da vedere < Abbandonato < In corso < Completato. */

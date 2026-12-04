@@ -22,8 +22,11 @@ public class LibraryService {
     public static final String ALREADY_PRESENT = "Questo contenuto è già nella tua libreria";
     public static final String NOT_IN_LIBRARY = "Contenuto non presente in libreria";
 
-    /** Esito di UC-13/UC-15: contenuto aggiornato, se è stato inserito ora (RF 3.17) e se è tutto visto (RF 3.6). */
-    public record MarkResult(LibraryEntryDto entry, boolean added, boolean allWatched, int changed) {}
+    public static final String FILM_NOT_ABANDONABLE = "Un film non può essere abbandonato";
+    public static final String NOT_IN_PROGRESS = "Puoi abbandonare solo una serie in corso, con almeno un episodio visto";
+
+    /** Esito della registrazione di episodi o di un film: voce aggiornata, se è stata inserita ora (RF 3.17), modifiche. */
+    public record MarkResult(LibraryEntryDto entry, boolean added, int changed) {}
 
     private final LibraryRepository repository;
     private final CatalogService catalog;
@@ -67,12 +70,36 @@ public class LibraryService {
         return LibraryEntryDto.full(repository.save(LibraryEntry.from(user, detail)));
     }
 
-    /** RF 2.7 e RF 3.1 / UC-12: cambio dello stato di visione. */
+    /** UC-12: abbandono di una serie TV o di un anime, l'unico stato scelto dall'utente. */
     @Transactional
-    public LibraryEntryDto updateStatus(User user, Long entryId, WatchStatus status) {
+    public LibraryEntryDto abandon(User user, Long entryId) {
         LibraryEntry entry = find(user, entryId);
-        entry.setStatus(status);
+        if (!entry.isSeries()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, FILM_NOT_ABANDONABLE);
+        }
+        if (entry.getStatus() != WatchStatus.IN_CORSO || entry.watchedCount() == 0) {
+            throw ApiException.conflict(NOT_IN_PROGRESS);
+        }
+        entry.setStatus(WatchStatus.ABBANDONATO);
         return LibraryEntryDto.full(repository.save(entry));
+    }
+
+    /** RF 3.1: film segnato come visto (Completato) o non visto (Da vedere); se assente viene inserito. */
+    @Transactional
+    public MarkResult markFilm(User user, MarkFilmRequest request) {
+        Optional<LibraryEntry> existing =
+                repository.findByUserAndSourceAndExternalId(user, request.source(), request.externalId());
+        LibraryEntry entry = existing.orElseGet(
+                () -> LibraryEntry.from(user, catalog.detail(request.source(), request.externalId())));
+        if (entry.isSeries()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Per serie TV e anime si registrano gli episodi");
+        }
+        WatchStatus next = request.watched() ? WatchStatus.COMPLETATO : WatchStatus.DA_VEDERE;
+        int changed = entry.getStatus() == next ? 0 : 1;
+        if (changed > 0) {
+            entry.setStatus(next);
+        }
+        return new MarkResult(LibraryEntryDto.full(repository.save(entry)), existing.isEmpty(), changed);
     }
 
     /** RF 2.11 / UC-12: rimozione, insieme ad avanzamento, rating e recensione. */
@@ -83,8 +110,8 @@ public class LibraryService {
 
     /**
      * RF 3.3, RF 3.4, RF 3.5, RF 3.17 / UC-13, UC-14, UC-15: registra la visione (o la annulla) di
-     * uno o più episodi. Un contenuto Da vedere o Abbandonato passa In corso; se al termine tutti
-     * gli episodi disponibili risultano visti, l'esito lo segnala per la proposta di completamento.
+     * uno o più episodi. Lo stato si ricalcola dagli episodi visti; una serie Abbandonata riprende
+     * quando se ne registra uno.
      */
     @Transactional
     public MarkResult markEpisodes(User user, MarkEpisodesRequest request) {
@@ -109,14 +136,12 @@ public class LibraryService {
                 changed++;
             }
         }
-        if (request.watched() && entry.getStatus() != WatchStatus.IN_CORSO
-                && entry.getStatus() != WatchStatus.COMPLETATO) {
-            entry.setStatus(WatchStatus.IN_CORSO);
+        if (request.watched() && changed > 0) {
+            entry.resume();
         }
+        entry.recalculateStatus();
         entry = repository.save(entry);
-        boolean allWatched = request.watched() && entry.allEpisodesWatched()
-                && entry.getStatus() != WatchStatus.COMPLETATO;
-        return new MarkResult(LibraryEntryDto.full(entry), added, allWatched, changed);
+        return new MarkResult(LibraryEntryDto.full(entry), added, changed);
     }
 
     /** RF 3.8 e RF 3.9 / UC-17: rating e recensione, solo per i contenuti completati. */
@@ -155,16 +180,22 @@ public class LibraryService {
         if (review != null && !review.isBlank() && entry.getRating() == null) {
             throw new ApiException(HttpStatus.CONFLICT, "Assegna prima un rating al contenuto");
         }
+        if (review != null && !review.isBlank() && entry.getStatus() != WatchStatus.COMPLETATO) {
+            throw new ApiException(HttpStatus.CONFLICT, RatingRequest.NOT_COMPLETED);
+        }
         entry.setReview(review, Instant.now());
         return LibraryEntryDto.full(repository.save(entry));
     }
 
-    /** Quando la scheda viene riaperta, la copia locale dei dati di catalogo viene aggiornata. */
+    /** Quando la scheda viene riaperta si aggiornano i dati di catalogo e, con i nuovi episodi, lo stato. */
     @Transactional
     public Optional<LibraryEntryDto> refreshSnapshot(User user, ContentDetail detail) {
         return repository.findByUserAndSourceAndExternalId(user, detail.source(), detail.externalId())
                 .map(entry -> {
                     entry.applySnapshot(detail);
+                    if (entry.availableEpisodes() != null || !entry.isSeries()) {
+                        entry.recalculateStatus();
+                    }
                     return LibraryEntryDto.full(repository.save(entry));
                 });
     }

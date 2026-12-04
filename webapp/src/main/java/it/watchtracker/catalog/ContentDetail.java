@@ -34,6 +34,27 @@ public record ContentDetail(
         return source.label();
     }
 
+    /**
+     * Episodi già disponibili alla data indicata, oppure null se il numero non è noto. Gli episodi sono
+     * in ordine di uscita: dal primo con data futura in poi non sono ancora usciti. Quelli senza data
+     * (per esempio gli anime di MyAnimeList) si considerano disponibili.
+     */
+    public Integer availableEpisodes(LocalDate today) {
+        if (listedEpisodes() == 0) {
+            return episodeCount;
+        }
+        int count = 0;
+        for (Season s : seasons) {
+            for (Episode e : s.episodes()) {
+                if (e.airDate() != null && e.airDate().isAfter(today)) {
+                    return count;
+                }
+                count++;
+            }
+        }
+        return count;
+    }
+
     /** Numero totale di episodi effettivamente elencati nelle stagioni. */
     public int listedEpisodes() {
         return seasons.stream().mapToInt(s -> s.episodes().size()).sum();

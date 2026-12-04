@@ -79,6 +79,10 @@ public class LibraryEntry {
     @Column(name = "episode_count")
     private Integer episodeCount;
 
+    /** Episodi già usciti all'ultimo aggiornamento dal catalogo; null se non noto (es. da un backup). */
+    @Column(name = "available_episodes")
+    private Integer availableEpisodes;
+
     /** RF 3.7: stato di prosecuzione e data del prossimo episodio, se nota. */
     @Enumerated(EnumType.STRING)
     @Column(name = "continuation", length = 20)
@@ -140,6 +144,7 @@ public class LibraryEntry {
                 d.episodeCount() != null ? d.episodeCount() : (listed > 0 ? listed : null),
                 d.continuation() == null ? null : d.continuation().status(),
                 d.continuation() == null ? null : d.continuation().nextDate());
+        this.availableEpisodes = d.availableEpisodes(LocalDate.now());
     }
 
     public void applySnapshot(String title, ContentType type, Integer year, String posterUrl, List<String> genres,
@@ -179,7 +184,9 @@ public class LibraryEntry {
         if (updatedAt != null) {
             this.updatedAt = updatedAt;
         }
-        this.completedAt = completedAt;
+        if (completedAt != null) {
+            this.completedAt = completedAt;
+        }
     }
 
     public Long getId() { return id; }
@@ -215,6 +222,38 @@ public class LibraryEntry {
 
     public Optional<Continuation> continuation() {
         return continuation == null ? Optional.empty() : Optional.of(new Continuation(continuation, nextEpisodeDate));
+    }
+
+    /**
+     * Ricalcola lo stato dagli episodi visti. Abbandonato non cambia: lo toglie solo la registrazione di
+     * un episodio (resume). Un film ha solo gli stati Da vedere e Completato.
+     */
+    public void recalculateStatus() {
+        WatchStatus next;
+        if (!isSeries()) {
+            next = status == WatchStatus.COMPLETATO ? WatchStatus.COMPLETATO : WatchStatus.DA_VEDERE;
+        } else if (status == WatchStatus.ABBANDONATO) {
+            return;
+        } else if (allEpisodesWatched()) {
+            next = WatchStatus.COMPLETATO;
+        } else {
+            next = watched.isEmpty() ? WatchStatus.DA_VEDERE : WatchStatus.IN_CORSO;
+        }
+        if (next != status) {
+            setStatus(next);
+        }
+    }
+
+    /** Una serie abbandonata riprende quando l'utente registra un episodio. */
+    public void resume() {
+        if (status == WatchStatus.ABBANDONATO) {
+            setStatus(WatchStatus.IN_CORSO);
+        }
+    }
+
+    /** Numero di episodi disponibili; null se non noto. */
+    public Integer availableEpisodes() {
+        return availableEpisodes != null ? availableEpisodes : episodeCount;
     }
 
     /** RF 2.7, RF 3.1: cambio di stato; il primo passaggio a Completato registra la data. */
@@ -259,7 +298,8 @@ public class LibraryEntry {
 
     /** RF 3.6: tutti gli episodi disponibili risultano visti. */
     public boolean allEpisodesWatched() {
-        return isSeries() && episodeCount != null && episodeCount > 0 && watched.size() >= episodeCount;
+        Integer available = availableEpisodes();
+        return isSeries() && available != null && available > 0 && watched.size() >= available;
     }
 
     /** RF 3.8: rating unico per contenuto. */

@@ -29,7 +29,7 @@ const state = {
   results: [],
   library: [],
   view: 'search',
-  detail: null,        // scheda aperta: { content, entry, declinedAt }
+  detail: null,        // scheda aperta: { content, entry, openSeasons }
   pendingBackup: null, // testo del file di backup in attesa di conferma (UC-21)
 };
 
@@ -348,7 +348,7 @@ async function openDetail(source, id) {
       sourceName: SOURCE_LABEL[entry.source], unavailable: catalogError,
     };
   }
-  state.detail = { content, entry, declinedAt: -1 };
+  state.detail = { content, entry, openSeasons: new Set() };
   renderDetail();
 }
 
@@ -404,7 +404,8 @@ function renderLibraryBox() {
   }
   if (!entry) {
     box.innerHTML = `<div class="actions"><button class="primary" id="add-to-library">Aggiungi alla libreria</button>
-      ${d.type !== 'FILM' ? '<span class="muted">oppure segna un episodio come visto</span>' : ''}</div>`;
+      ${d.type !== 'FILM' ? '<span class="muted">oppure segna un episodio come visto</span>' : filmCheckHtml(false)}</div>`;
+    bindFilmCheck();
     $('#add-to-library').addEventListener('click', addToLibrary);
     return;
   }
@@ -414,20 +415,45 @@ function renderLibraryBox() {
     <div class="library-box">
       <div class="row">
         <strong>In libreria</strong>
-        <select class="status-select ${entry.status}" id="detail-status">
-          ${Object.entries(STATUS_LABEL).map(([v, l]) => `<option value="${v}" ${v === entry.status ? 'selected' : ''}>${l}</option>`).join('')}
-        </select>
         ${statusHtml(entry.status)}
+        ${isSeries ? '' : filmCheckHtml(completed)}
         <span class="muted">aggiunto il ${formatDate(entry.addedAt, { day: 'numeric', month: 'short', year: 'numeric' })}</span>
+        ${canAbandon(entry) ? '<button class="abandon small" id="abandon-entry"><span class="stop-icon" aria-hidden="true"></span>Abbandona</button>' : ''}
         <button class="danger small" id="remove-entry">Rimuovi dalla libreria</button>
       </div>
       ${isSeries ? `<div>${progressHtml(entry)}</div>` : ''}
-      ${completed ? ratingBoxHtml(entry) : `<p class="muted" style="margin:0">${MSG.onlyCompleted}.</p>`}
+      ${entry.status === 'ABBANDONATO' ? '<p class="muted" style="margin:0">Per riprendere la visione segna un episodio come visto.</p>' : ''}
+      ${completed ? ratingBoxHtml(entry) : savedRatingHtml(entry)}
     </div>`;
 
-  $('#detail-status').addEventListener('change', (e) => changeStatus(entry, e.target.value, true));
+  $('#abandon-entry')?.addEventListener('click', () => abandonEntry(entry));
+  bindFilmCheck();
   $('#remove-entry').addEventListener('click', () => removeEntry(entry, true));
   if (completed) bindRatingBox(entry);
+}
+
+/** Film: una sola casella «Visto» che porta a Completato o a Da vedere. */
+function filmCheckHtml(watched) {
+  return `<label class="film-check"><input type="checkbox" id="film-watched" ${watched ? 'checked' : ''}> Visto</label>`;
+}
+
+function bindFilmCheck() {
+  $('#film-watched')?.addEventListener('change', (e) => markFilm(e.target.checked));
+}
+
+/** UC-12: solo serie TV e anime con almeno un episodio visto e non completati. */
+function canAbandon(entry) {
+  return entry.type !== 'FILM' && entry.status === 'IN_CORSO' && entry.watchedEpisodes > 0;
+}
+
+/** Contenuto non completato: rating e recensione già salvati restano visibili ma non modificabili. */
+function savedRatingHtml(entry) {
+  if (!entry.rating && !entry.review) return `<p class="muted" style="margin:0">${MSG.onlyCompleted}.</p>`;
+  return `<div class="rating-box">
+      <div class="row"><strong>Il tuo rating</strong> ${starsHtml(entry.rating)}
+        <span class="muted">per modificarlo completa di nuovo il contenuto</span></div>
+      ${entry.review ? `<div class="review-text">${escapeHtml(entry.review)}</div>` : ''}
+    </div>`;
 }
 
 function ratingBoxHtml(entry) {
@@ -510,22 +536,23 @@ function bindRatingBox(entry) {
 
 /** RF 3.2: tutte le stagioni e gli episodi con l'indicazione visto/non visto. */
 function renderSeasons(seen) {
-  const { content: d, entry } = state.detail;
+  const { content: d } = state.detail;
   const box = $('#seasons-box');
   if (d.type === 'FILM' || !d.seasons?.length) {
     box.innerHTML = d.type === 'FILM' ? '' : '<p class="muted">Elenco degli episodi non disponibile.</p>';
     return;
   }
   const canMark = !!state.user;
-  box.innerHTML = `<div class="seasons">${d.seasons.map((s, i) => {
+  box.innerHTML = `<div class="seasons">${d.seasons.map((s) => {
     const total = s.episodes.length;
     const watched = s.episodes.filter((e) => seen.has(episodeKey(s.number, e.number))).length;
     return `
-      <details class="season" ${i === 0 || (entry && watched > 0 && watched < total) ? 'open' : ''}>
+      <details class="season" data-number="${s.number}" ${state.detail.openSeasons.has(s.number) ? 'open' : ''}>
         <summary>
           ${canMark ? `<input type="checkbox" class="season-check" data-season="${s.number}" ${watched === total ? 'checked' : ''} data-all="${watched === total}" data-partial="${watched > 0 && watched < total}" aria-label="Stagione vista: ${escapeHtml(s.name || `Stagione ${s.number}`)}" title="${watched === total ? 'Vista: clicca per segnare tutta la stagione come non vista' : 'Segna tutta la stagione come vista'}">` : ''}
           <span class="grow">${escapeHtml(s.name || `Stagione ${s.number}`)}</span>
           <span class="muted">${watched}/${total} episodi</span>
+          <span class="chevron" aria-hidden="true"></span>
         </summary>
         <ul class="episodes">${s.episodes.map((e) => {
           const isSeen = seen.has(episodeKey(s.number, e.number));
@@ -539,6 +566,13 @@ function renderSeasons(seen) {
         }).join('')}</ul>
       </details>`;
   }).join('')}</div>`;
+
+  // Stagioni chiuse all'inizio; quelle aperte restano aperte quando la scheda si aggiorna
+  $$('.season', box).forEach((s) => s.addEventListener('toggle', () => {
+    const open = state.detail?.openSeasons;
+    if (!open || !s.isConnected) return;
+    if (s.open) open.add(Number(s.dataset.number)); else open.delete(Number(s.dataset.number));
+  }));
 
   if (!canMark) return;
   // stagione vista solo in parte: checkbox in stato indeterminato
@@ -586,23 +620,24 @@ async function addToLibrary() {
   }
 }
 
-/** UC-12: cambio di stato; E1 se Completato con episodi non visti. */
-async function changeStatus(entry, status, fromDetail) {
-  if (status === entry.status) return;
-  if (status === 'COMPLETATO' && entry.type !== 'FILM' && entry.episodeCount && entry.watchedEpisodes < entry.episodeCount) {
-    const ok = await confirmDialog('Completare la serie?',
-      'Non tutti gli episodi risultano visti: vuoi comunque segnare la serie come completata?', 'Sì, completa');
-    if (!ok) { if (fromDetail) renderLibraryBox(); else renderLibrary(); return; }
-  }
+/** UC-12: abbandono; per riprendere basta segnare un episodio. */
+async function abandonEntry(entry) {
   try {
-    const updated = await api(`/api/library/${entry.id}/status`, { method: 'PATCH', body: { status } });
-    replaceEntry(updated);
-    toast(`Stato aggiornato: ${STATUS_LABEL[status]}`);
-    if (fromDetail) renderDetail();
-  } catch (err) {
-    toast(err.message, true);
-    if (fromDetail) renderLibraryBox(); else renderLibrary();
-  }
+    replaceEntry(await api(`/api/library/${entry.id}/abandon`, { method: 'POST' }));
+    toast('Stato aggiornato: Abbandonato');
+    renderDetail();
+  } catch (err) { toast(err.message, true); }
+}
+
+/** Film visto o non visto. */
+async function markFilm(watched) {
+  const { content: d } = state.detail;
+  try {
+    const result = await api('/api/library/film', { method: 'POST', body: { source: d.source, externalId: d.externalId, watched } });
+    replaceEntry(result.entry);
+    toast(result.added ? `"${d.title}" aggiunto alla libreria: ${STATUS_LABEL[result.entry.status]}` : `Stato aggiornato: ${STATUS_LABEL[result.entry.status]}`);
+  } catch (err) { toast(err.message, true); }
+  renderDetail();
 }
 
 /** UC-12 passo 2: rimozione previa conferma. */
@@ -633,7 +668,7 @@ function previousEpisodes(seasons, season, episode) {
   return out;
 }
 
-/** UC-13 (con UC-14 e UC-16): registrazione di un episodio. */
+/** UC-13 (con UC-14): registrazione di un episodio. */
 async function markEpisode(season, episode) {
   const { content: d, entry } = state.detail;
   const seen = watchedSet(entry);
@@ -644,11 +679,6 @@ async function markEpisode(season, episode) {
     const ok = await confirmDialog(`S${season} E${episode} è già segnato come visto`, 'Vuoi segnarlo come non visto?', 'Segna come non visto');
     if (ok) await sendEpisodes([{ season, episode }], false);
     return;
-  }
-  // UC-13 E2: contenuto abbandonato
-  if (entry?.status === 'ABBANDONATO') {
-    const ok = await confirmDialog('Riprendere la visione?', 'Il contenuto è segnato come Abbandonato. Vuoi riprendere la visione e portarlo In corso?', 'Sì, riprendi');
-    if (!ok) return;
   }
   // UC-14: episodi precedenti non visti
   let episodes = [{ season, episode }];
@@ -674,10 +704,6 @@ async function markSeason(seasonNumber) {
   const s = d.seasons.find((x) => x.number === seasonNumber);
   const missing = s.episodes.filter((e) => !seen.has(episodeKey(seasonNumber, e.number))).map((e) => ({ season: seasonNumber, episode: e.number }));
   if (!missing.length) { toast('Hai già visto tutti gli episodi di questa stagione'); return; }
-  if (entry?.status === 'ABBANDONATO') {
-    const ok = await confirmDialog('Riprendere la visione?', 'Il contenuto è segnato come Abbandonato. Vuoi riprendere la visione e portarlo In corso?', 'Sì, riprendi');
-    if (!ok) return;
-  }
   const name = s.name || 'Stagione ' + seasonNumber;
   // Come UC-14, esteso alla stagione: se le stagioni precedenti hanno episodi non visti si propone di segnarli
   const previous = previousEpisodes(d.seasons, seasonNumber, 1).filter((p) => !seen.has(episodeKey(p.season, p.episode)));
@@ -722,34 +748,14 @@ async function sendEpisodes(episodes, watched) {
       body: { source: d.source, externalId: d.externalId, episodes, watched },
     });
     replaceEntry(result.entry);
-    if (result.added) toast(`"${d.title}" aggiunto alla libreria e portato In corso`);
+    if (result.added) toast(`"${d.title}" aggiunto alla libreria: ${STATUS_LABEL[result.entry.status]}`);
     else if (watched) toast(result.changed === 1 ? 'Episodio segnato come visto' : `${result.changed} episodi segnati come visti`);
     else toast(result.changed === 1 ? 'Episodio segnato come non visto' : `${result.changed} episodi segnati come non visti`);
-    if (watched && before?.status !== result.entry.status && !result.added) toast(`Stato aggiornato: ${STATUS_LABEL[result.entry.status]}`);
+    if (before && before.status !== result.entry.status && !result.added) toast(`Stato aggiornato: ${STATUS_LABEL[result.entry.status]}`);
     renderDetail();
-    // UC-16: proposta di completamento (non riproposta finché l'avanzamento non cambia, E1)
-    if (result.allWatched && state.detail.declinedAt !== result.entry.watchedEpisodes) {
-      await proposeCompletion(result.entry);
-    }
   } catch (err) {
     toast(err.message, true);
   }
-}
-
-/** UC-16: «Hai visto tutti gli episodi disponibili: vuoi segnare il contenuto come Completato?» */
-async function proposeCompletion(entry) {
-  const c = state.detail.content.continuation;
-  const continues = c && (c.status === 'PROSSIMAMENTE' || c.status === 'DATA');
-  const body = continues
-    ? `<p>La serie prosegue: <strong>${escapeHtml(continuationLabel(c).replace('Prossimo episodio: ', ''))}</strong>. Puoi anche lasciarla In corso in attesa dei nuovi episodi.</p>`
-    : '';
-  const ok = await confirmDialog('Hai visto tutti gli episodi disponibili', `<p>Vuoi segnare il contenuto come Completato?</p>${body}`, 'Sì, Completato');
-  if (!ok) { state.detail.declinedAt = entry.watchedEpisodes; return; }
-  try {
-    replaceEntry(await api(`/api/library/${entry.id}/status`, { method: 'PATCH', body: { status: 'COMPLETATO' } }));
-    toast('Contenuto completato: ora puoi assegnare rating e recensione');
-    renderDetail();
-  } catch (err) { toast(err.message, true); }
 }
 
 /* -------------------------------------------------------- libreria (UC-11) */
@@ -814,18 +820,14 @@ function renderLibrary() {
   else if (!entries.length) status.textContent = MSG.noMatch;
   else status.textContent = `${entries.length} di ${state.library.length} contenuti`;
 
-  const options = (current) => Object.entries(STATUS_LABEL)
-    .map(([v, l]) => `<option value="${v}" ${v === current ? 'selected' : ''}>${l}</option>`).join('');
-
   $('#library').innerHTML = entries.map((e) => `
-    <article class="card" data-entry="${e.id}">
+    <article class="card ${e.status === 'ABBANDONATO' ? 'abandoned' : ''}" data-entry="${e.id}">
       ${posterHtml(e.posterUrl)}
       <div class="card-body">
         <div class="card-title">${escapeHtml(e.title)}</div>
         <div class="card-meta">${badge(e.type)} ${e.year ? `<span>${e.year}</span>` : ''} ${starsHtml(e.rating)}</div>
         ${statusHtml(e.status)}
         ${progressHtml(e)}
-        <select class="status-select ${e.status}" data-status aria-label="Stato di visione">${options(e.status)}</select>
         <div class="row"><button class="danger" data-remove>Rimuovi</button></div>
       </div>
     </article>`).join('');
@@ -1107,17 +1109,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     openDetail(c.source, c.externalId);
   });
 
-  $('#library').addEventListener('change', (e) => {
-    if (!e.target.matches('[data-status]')) return;
-    const entry = state.library.find((x) => x.id === Number(e.target.closest('.card').dataset.entry));
-    changeStatus(entry, e.target.value, false);
-  });
   $('#library').addEventListener('click', (e) => {
     const card = e.target.closest('.card');
     if (!card) return;
     const entry = state.library.find((x) => x.id === Number(card.dataset.entry));
     if (e.target.matches('[data-remove]')) removeEntry(entry, false);
-    else if (!e.target.matches('select, option')) openDetail(entry.source, entry.externalId);
+    else openDetail(entry.source, entry.externalId);
   });
   $('#library-filters').addEventListener('change', renderLibrary);
   $('#library-reset').addEventListener('click', () => { $('#library-filters').reset(); renderLibrary(); });

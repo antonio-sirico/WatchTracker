@@ -3,14 +3,12 @@ package it.watchtracker.library;
 import it.watchtracker.catalog.ContentSource;
 import it.watchtracker.common.ApiException;
 import it.watchtracker.user.CurrentUser;
-import it.watchtracker.user.User;
 import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -53,12 +51,10 @@ public class LibraryController {
         return library.add(currentUser.require(session), request.source(), request.externalId());
     }
 
-    /** UC-12: cambio di stato. */
-    @PatchMapping("/{id}/status")
-    public LibraryEntryDto updateStatus(@PathVariable Long id, @Valid @RequestBody UpdateStatusRequest request,
-                                        HttpSession session) {
-        User user = currentUser.require(session);
-        return library.updateStatus(user, id, request.status());
+    /** UC-12: abbandono di una serie TV o di un anime. */
+    @PostMapping("/{id}/abandon")
+    public LibraryEntryDto abandon(@PathVariable Long id, HttpSession session) {
+        return library.abandon(currentUser.require(session), id);
     }
 
     /** UC-12: rimozione dalla libreria. */
@@ -73,6 +69,12 @@ public class LibraryController {
     public LibraryService.MarkResult markEpisodes(@Valid @RequestBody MarkEpisodesRequest request,
                                                   HttpSession session) {
         return library.markEpisodes(currentUser.require(session), request);
+    }
+
+    /** Registrazione di un film come visto o non visto. */
+    @PostMapping("/film")
+    public LibraryService.MarkResult markFilm(@Valid @RequestBody MarkFilmRequest request, HttpSession session) {
+        return library.markFilm(currentUser.require(session), request);
     }
 
     /** UC-17: rating e recensione. */
