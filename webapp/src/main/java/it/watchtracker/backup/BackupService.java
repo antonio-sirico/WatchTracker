@@ -108,6 +108,14 @@ public class BackupService {
                     || entry.title() == null || entry.status() == null) {
                 throw invalid(INVALID);
             }
+            // RF 3.8, RF 3.9: gli stessi limiti di UC-17 (rating da 1 a 5, recensione da 10 a 2000 caratteri)
+            if (entry.rating() != null && (entry.rating() < 1 || entry.rating() > 5)) {
+                throw invalid(INVALID);
+            }
+            if (entry.review() != null && !entry.review().isBlank()
+                    && (entry.review().trim().length() < 10 || entry.review().trim().length() > 2000)) {
+                throw invalid(INVALID);
+            }
         }
         return file;
     }
@@ -162,6 +170,8 @@ public class BackupService {
                 }
                 recalculate(target);
                 target.restoreTimestamps(b.addedAt(), b.updatedAt(), b.completedAt());
+                // se il file contiene di nuovo lo stesso contenuto, la voce successiva si fonde con questa
+                existing.put(key(b.source(), b.externalId()), target);
                 imported++;
             } else {
                 episodes += merge(target, b);

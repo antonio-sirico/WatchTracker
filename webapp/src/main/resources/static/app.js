@@ -2,6 +2,8 @@
 
 const TYPE_LABEL = { FILM: 'Film', SERIE_TV: 'Serie TV', ANIME: 'Anime' };
 const SOURCE_LABEL = { TMDB_MOVIE: 'TMDB', TMDB_TV: 'TMDB', MAL: 'MyAnimeList' };
+/** Un film di TMDB si segna come visto anche se è un anime (RF 2.3, RF 3.1); il resto va a episodi. */
+const isMovie = (c) => c.source === 'TMDB_MOVIE';
 const STATUS_LABEL = {
   DA_VEDERE: 'Da vedere',
   IN_CORSO: 'In corso',
@@ -118,7 +120,7 @@ function starsHtml(rating) {
 }
 
 function progressHtml(entry) {
-  if (entry.type === 'FILM' || !entry.episodeCount) return '';
+  if (isMovie(entry) || !entry.episodeCount) return '';
   const pct = Math.min(100, Math.round((entry.watchedEpisodes / entry.episodeCount) * 100));
   return `<div class="muted" style="font-size:.8rem">${entry.watchedEpisodes}/${entry.episodeCount} episodi</div>
     <div class="progress ${pct === 100 ? 'done' : ''}"><span style="width:${pct}%"></span></div>`;
@@ -363,7 +365,7 @@ function watchedSet(entry) {
 function renderDetail() {
   const { content: d, entry } = state.detail;
   const seen = watchedSet(entry);
-  const isSeries = d.type !== 'FILM';
+  const isSeries = !isMovie(d);
   const meta = [];
   if (d.year) meta.push(String(d.year));
   if (isSeries) {
@@ -404,12 +406,12 @@ function renderLibraryBox() {
   }
   if (!entry) {
     box.innerHTML = `<div class="actions"><button class="primary" id="add-to-library">Aggiungi alla libreria</button>
-      ${d.type !== 'FILM' ? '<span class="muted">oppure segna un episodio come visto</span>' : filmCheckHtml(false)}</div>`;
+      ${!isMovie(d) ? '<span class="muted">oppure segna un episodio come visto</span>' : filmCheckHtml(false)}</div>`;
     bindFilmCheck();
     $('#add-to-library').addEventListener('click', addToLibrary);
     return;
   }
-  const isSeries = entry.type !== 'FILM';
+  const isSeries = !isMovie(entry);
   const completed = entry.status === 'COMPLETATO';
   box.innerHTML = `
     <div class="library-box">
@@ -443,7 +445,7 @@ function bindFilmCheck() {
 
 /** UC-12: solo serie TV e anime con almeno un episodio visto e non completati. */
 function canAbandon(entry) {
-  return entry.type !== 'FILM' && entry.status === 'IN_CORSO' && entry.watchedEpisodes > 0;
+  return !isMovie(entry) && entry.status === 'IN_CORSO' && entry.watchedEpisodes > 0;
 }
 
 /** Contenuto non completato: rating e recensione già salvati restano visibili ma non modificabili. */
@@ -538,8 +540,8 @@ function bindRatingBox(entry) {
 function renderSeasons(seen) {
   const { content: d } = state.detail;
   const box = $('#seasons-box');
-  if (d.type === 'FILM' || !d.seasons?.length) {
-    box.innerHTML = d.type === 'FILM' ? '' : '<p class="muted">Elenco degli episodi non disponibile.</p>';
+  if (isMovie(d) || !d.seasons?.length) {
+    box.innerHTML = isMovie(d) ? '' : '<p class="muted">Elenco degli episodi non disponibile.</p>';
     return;
   }
   const canMark = !!state.user;

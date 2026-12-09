@@ -1,11 +1,15 @@
 package it.watchtracker.backup;
 
+import it.watchtracker.common.ApiException;
 import it.watchtracker.user.CurrentUser;
 import it.watchtracker.user.User;
 import jakarta.servlet.http.HttpSession;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/backup")
 public class BackupController {
 
+    private static final Logger log = LoggerFactory.getLogger(BackupController.class);
     private static final DateTimeFormatter FILE_DATE = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm");
 
     private final BackupService backup;
@@ -59,6 +64,15 @@ public class BackupController {
                                                 @RequestParam(name = "settings", defaultValue = "true") boolean settings,
                                                 HttpSession session) {
         User user = currentUser.require(session);
-        return backup.importBackup(user, backup.parse(body), settings);
+        BackupFile file = backup.parse(body);
+        try {
+            return backup.importBackup(user, file, settings);
+        } catch (ApiException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            // UC-21.2: la transazione è già stata annullata, quindi i dati dell'utente non sono cambiati
+            log.error("Importazione del backup non riuscita", e);
+            throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, BackupService.FAILED);
+        }
     }
 }

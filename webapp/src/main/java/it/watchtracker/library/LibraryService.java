@@ -3,7 +3,6 @@ package it.watchtracker.library;
 import it.watchtracker.catalog.CatalogService;
 import it.watchtracker.catalog.ContentDetail;
 import it.watchtracker.catalog.ContentSource;
-import it.watchtracker.catalog.ContentType;
 import it.watchtracker.common.ApiException;
 import it.watchtracker.user.User;
 import java.time.Instant;
@@ -125,7 +124,7 @@ public class LibraryService {
             entry = LibraryEntry.from(user, catalog.detail(request.source(), request.externalId()));
             added = true;
         }
-        if (entry.getType() == ContentType.FILM) {
+        if (!entry.isSeries()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Un film non ha episodi da contrassegnare");
         }
 

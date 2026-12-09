@@ -96,6 +96,26 @@ class StatsServiceTest {
         assertThat(stats.waiting().get(1).label()).isEqualTo("Prossimamente");
     }
 
+    @Test
+    void rf314_ratingOfContentNotCompletedIsNotAveraged() {
+        LibraryEntry film = entry(ContentSource.TMDB_MOVIE, "550", ContentType.FILM, "Fight Club",
+                List.of("Dramma"), 139, null);
+        film.setStatus(WatchStatus.COMPLETATO);
+        film.setRating(4, Instant.now());
+
+        // serie votata da completata e tornata In corso per un nuovo episodio: il rating resta salvato
+        LibraryEntry series = entry(ContentSource.TMDB_TV, "1", ContentType.SERIE_TV, "Serie",
+                List.of("Dramma"), 50, 3);
+        series.setRating(2, Instant.now());
+        series.setStatus(WatchStatus.IN_CORSO);
+
+        StatsDto stats = service.compute(List.of(film, series));
+
+        assertThat(series.getRating()).isEqualTo(2);
+        assertThat(stats.averageRating()).isEqualTo(4.0);
+        assertThat(stats.averageRatingByType().get(ContentType.SERIE_TV)).isNull();
+    }
+
     private LibraryEntry entry(ContentSource source, String id, ContentType type, String title,
                                List<String> genres, Integer runtime, Integer episodes) {
         LibraryEntry e = new LibraryEntry(user, source, id, type, title);

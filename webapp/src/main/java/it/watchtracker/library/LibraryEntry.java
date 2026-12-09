@@ -216,8 +216,12 @@ public class LibraryEntry {
         return genres == null ? List.of() : Arrays.asList(genres.split("\\|"));
     }
 
+    /**
+     * Serie TV o anime a episodi. Un film di TMDB resta un film anche quando è classificato come
+     * anime (RF 2.3), quindi si segna con la casella «Visto» (RF 3.1).
+     */
     public boolean isSeries() {
-        return type != ContentType.FILM;
+        return source != ContentSource.TMDB_MOVIE;
     }
 
     public Optional<Continuation> continuation() {

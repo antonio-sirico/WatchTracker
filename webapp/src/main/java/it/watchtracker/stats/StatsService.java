@@ -77,8 +77,9 @@ public class StatsService {
                 }
             }
 
-            // RF 3.14: il rating resta anche se una serie torna In corso per un nuovo episodio
-            if (e.getRating() != null) {
+            // RF 3.14: la media riguarda i contenuti completati; il rating di una serie tornata
+            // In corso per un nuovo episodio resta salvato ma non entra nella media
+            if (completed && e.getRating() != null) {
                 ratings.add(e.getRating());
                 ratingsByType.computeIfAbsent(e.getType(), t -> new ArrayList<>()).add(e.getRating());
             }

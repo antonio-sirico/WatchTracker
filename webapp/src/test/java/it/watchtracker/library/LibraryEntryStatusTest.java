@@ -29,6 +29,20 @@ class LibraryEntryStatusTest {
                 "Returning Series", Continuation.PROSSIMAMENTE);
     }
 
+    /** RF 2.3 e RF 3.1: un film d'animazione giapponese di TMDB è un anime ma si segna come film. */
+    @org.junit.jupiter.api.Test
+    void tmdbAnimeMovieIsTrackedAsFilm() {
+        LibraryEntry movie = new LibraryEntry(user, ContentSource.TMDB_MOVIE, "129", ContentType.ANIME,
+                "La città incantata");
+        assertThat(movie.isSeries()).isFalse();
+        movie.setStatus(WatchStatus.COMPLETATO);
+        movie.recalculateStatus();
+        assertThat(movie.getStatus()).isEqualTo(WatchStatus.COMPLETATO);
+
+        LibraryEntry malAnime = new LibraryEntry(user, ContentSource.MAL, "21", ContentType.ANIME, "One Piece");
+        assertThat(malAnime.isSeries()).isTrue();
+    }
+
     private static void mark(LibraryEntry e, int episode) {
         e.markWatched(new EpisodeRef(1, episode), Instant.now());
         e.resume();
