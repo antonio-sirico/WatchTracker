@@ -55,7 +55,7 @@ class CatalogClientsTest {
                  "seasons":[{"season_number":0,"name":"Speciali","episode_count":40},
                             {"season_number":1,"name":"East Blue","episode_count":3},
                             {"season_number":2,"name":"Alabasta","episode_count":2}],
-                 "season/1":{"episodes":[{"episode_number":1,"name":"Io sono Rufy","air_date":"1999-10-20","runtime":24},
+                 "season/1":{"episodes":[{"episode_number":1,"name":"Io sono Rufy","air_date":"1999-10-20","runtime":24,"still_path":"/rufy.jpg"},
                                          {"episode_number":2,"name":"Zoro","air_date":"1999-11-17","runtime":24},
                                          {"episode_number":3,"name":"Nami","air_date":"1999-11-24","runtime":25}]},
                  "season/2":{"episodes":[{"episode_number":1,"name":"Alabasta 1","air_date":"2000-01-01","runtime":24},
@@ -162,6 +162,9 @@ class CatalogClientsTest {
         assertThat(d.seasons().get(0).episodes()).extracting(ContentDetail.Episode::name)
                 .containsExactly("Io sono Rufy", "Zoro", "Nami");
         assertThat(d.seasons().get(0).episodes().get(0).airDate()).isEqualTo(LocalDate.of(1999, 10, 20));
+        // punto 1: miniatura dell'episodio da still_path, assente se TMDB non la fornisce
+        assertThat(d.seasons().get(0).episodes().get(0).stillUrl()).isEqualTo("https://image.tmdb.org/t/p/w300/rufy.jpg");
+        assertThat(d.seasons().get(0).episodes().get(1).stillUrl()).isNull();
         assertThat(d.listedEpisodes()).isEqualTo(5);
         assertThat(d.genres()).containsExactly("Animazione");
     }
@@ -199,6 +202,7 @@ class CatalogClientsTest {
         assertThat(d.seasons().get(0).episodes()).hasSize(103);
         assertThat(d.seasons().get(0).episodes().get(0).name()).isEqualTo("I'm Luffy!");
         assertThat(d.seasons().get(0).episodes().get(2).name()).isNull();
+        assertThat(d.seasons().get(0).episodes().get(0).stillUrl()).isNull(); // Jikan non fornisce miniature
         assertThat(d.genres()).containsExactly("Action", "Adventure", "Shounen");
         assertThat(d.posterUrl()).isEqualTo("https://cdn/op.jpg");
         // in onda la domenica: la prossima domenica dopo mercoledì 28/10/2026 è il 1/11/2026

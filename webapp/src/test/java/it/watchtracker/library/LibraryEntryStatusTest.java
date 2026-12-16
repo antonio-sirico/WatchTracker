@@ -22,7 +22,7 @@ class LibraryEntryStatusTest {
         LocalDate today = LocalDate.now();
         List<ContentDetail.Episode> list = new ArrayList<>();
         for (int i = 1; i <= aired + future; i++) {
-            list.add(new ContentDetail.Episode(i, null, i <= aired ? today : today.plusDays(i), null));
+            list.add(new ContentDetail.Episode(i, null, i <= aired ? today : today.plusDays(i), null, null));
         }
         return new ContentDetail(ContentSource.TMDB_TV, "1", ContentType.SERIE_TV, "Serie", "Serie", 2026, null, "",
                 List.of(), 50, 1, list.size(), List.of(new ContentDetail.Season(1, "S1", list.size(), list)),

@@ -211,7 +211,8 @@ public class BackupService {
         if (b.rating() != null && (target.getRating() == null || isAfter(b.ratedAt(), target.getRatedAt()))) {
             target.restoreRating(b.rating(), b.ratedAt(), target.getReview(), target.getReviewUpdatedAt());
         }
-        if (b.review() != null && !b.review().isBlank()
+        // una recensione rimossa da un moderatore (UC-36) non viene sostituita dal backup
+        if (b.review() != null && !b.review().isBlank() && (target.getReview() == null || target.hasVisibleReview())
                 && (target.getReview() == null || isAfter(b.reviewUpdatedAt(), target.getReviewUpdatedAt()))) {
             target.restoreRating(target.getRating(), target.getRatedAt(), b.review(), b.reviewUpdatedAt());
         }

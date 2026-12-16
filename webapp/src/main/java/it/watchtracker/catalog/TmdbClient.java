@@ -144,7 +144,8 @@ public class TmdbClient {
                         e.path("episode_number").asInt(),
                         text(e, "name"),
                         localDate(text(e, "air_date")),
-                        integer(e, "runtime")));
+                        integer(e, "runtime"),
+                        still(e)));
             }
             int declared = header.path("episode_count").asInt();
             out.add(new ContentDetail.Season(number, text(header, "name"),
@@ -217,6 +218,12 @@ public class TmdbClient {
     private String poster(JsonNode n) {
         String path = text(n, "poster_path");
         return path == null ? null : cfg.imageBaseUrl() + path;
+    }
+
+    /** Miniatura dell'episodio: i fotogrammi TMDB sono 16:9, si usa la larghezza di 300 pixel. */
+    private String still(JsonNode e) {
+        String path = text(e, "still_path");
+        return path == null ? null : cfg.imageBaseUrl().replaceFirst("/w\\d+$", "/w300") + path;
     }
 
     private static Integer firstInt(JsonNode array) {

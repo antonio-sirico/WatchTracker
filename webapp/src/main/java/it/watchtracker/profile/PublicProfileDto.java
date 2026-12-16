@@ -11,6 +11,8 @@ import java.util.List;
 /** Profilo pubblico in sola lettura (RF 4.2, RF 4.3 / UC-08): solo le sezioni rese visibili dal proprietario. */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record PublicProfileDto(
+        /** Identificativo dell'utente, per la segnalazione del profilo (UC-34). */
+        Long userId,
         String nickname,
         Instant memberSince,
         boolean showLibrary,

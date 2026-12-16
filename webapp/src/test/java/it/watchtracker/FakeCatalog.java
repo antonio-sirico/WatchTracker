@@ -57,7 +57,7 @@ public class FakeCatalog extends CatalogService {
     private static ContentDetail.Season season(int number, int episodes) {
         List<ContentDetail.Episode> list = new ArrayList<>();
         for (int i = 1; i <= episodes; i++) {
-            list.add(new ContentDetail.Episode(i, "Episodio " + i, null, null));
+            list.add(new ContentDetail.Episode(i, "Episodio " + i, null, null, null));
         }
         return new ContentDetail.Season(number, "Stagione " + number, episodes, list);
     }

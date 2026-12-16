@@ -27,7 +27,8 @@ public record ContentDetail(
     /** Una stagione con tutti gli episodi previsti dal catalogo (RF 3.2). */
     public record Season(int number, String name, int episodeCount, List<Episode> episodes) {}
 
-    public record Episode(int number, String name, LocalDate airDate, Integer runtimeMinutes) {}
+    /** stillUrl: miniatura dell'episodio (punto 1); null se il catalogo non la fornisce, come Jikan. */
+    public record Episode(int number, String name, LocalDate airDate, Integer runtimeMinutes, String stillUrl) {}
 
     @JsonProperty("sourceName")
     public String sourceName() {

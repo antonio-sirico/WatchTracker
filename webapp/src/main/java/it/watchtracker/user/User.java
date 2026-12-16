@@ -1,6 +1,9 @@
 package it.watchtracker.user;
 
+import it.watchtracker.common.ApiException;
 import jakarta.persistence.Column;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -8,6 +11,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import java.time.Instant;
+import org.springframework.http.HttpStatus;
 
 /** Utente registrato. */
 @Entity
@@ -47,6 +51,29 @@ public class User {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
+    /** Ruolo: utente, moderatore o gestore utenti (UC-39, UC-46). Null nelle righe precedenti equivale a UTENTE. */
+    public enum Role { UTENTE, MODERATORE, GESTORE_UTENTI }
+
+    @Enumerated(EnumType.STRING)
+    @Column(length = 20)
+    private Role role = Role.UTENTE;
+
+    /** RF 7.5, RF 7.12 / UC-36: fine della sospensione temporanea; nel passato o null se non sospeso. */
+    @Column(name = "suspended_until")
+    private Instant suspendedUntil;
+
+    /** RF 7.11, RF 7.13 / UC-42: sospensione permanente, che impedisce l'accesso. */
+    @Column(name = "permanently_suspended")
+    private Boolean permanentlySuspended;
+
+    /** RF 7.10 / UC-41: motivazione dell'obbligo di cambiare il nickname; null se non c'è obbligo. */
+    @Column(name = "nickname_change_reason", length = 500)
+    private String nicknameChangeReason;
+
+    /** Nickname contestato, che il nuovo deve essere diverso (UC-05 passo 3). */
+    @Column(name = "contested_nickname", length = 20)
+    private String contestedNickname;
+
     protected User() {}
 
     public User(String nickname, String email, String passwordHash) {
@@ -70,4 +97,73 @@ public class User {
     public void setShowStats(boolean showStats) { this.showStats = showStats; }
     public void setShowReviews(boolean showReviews) { this.showReviews = showReviews; }
     public void setPasswordHash(String passwordHash) { this.passwordHash = passwordHash; }
+
+    public Role getRole() { return role == null ? Role.UTENTE : role; }
+    public void setRole(Role role) { this.role = role; }
+    public Instant getSuspendedUntil() { return suspendedUntil; }
+    public void setSuspendedUntil(Instant suspendedUntil) { this.suspendedUntil = suspendedUntil; }
+    public String getNicknameChangeReason() { return nicknameChangeReason; }
+    public String getContestedNickname() { return contestedNickname; }
+
+    /** Moderatore oppure gestore utenti: entrambi esaminano le segnalazioni (UC-35, UC-36). */
+    public boolean isModerator() {
+        return getRole() != Role.UTENTE;
+    }
+
+    public boolean isUserManager() {
+        return getRole() == Role.GESTORE_UTENTI;
+    }
+
+    /** Sospensione temporanea in corso (RF 7.12). */
+    public boolean isSuspended() {
+        return suspendedUntil != null && suspendedUntil.isAfter(Instant.now());
+    }
+
+    public boolean isPermanentlySuspended() {
+        return Boolean.TRUE.equals(permanentlySuspended);
+    }
+
+    public void suspendPermanently() {
+        this.permanentlySuspended = true;
+    }
+
+    public boolean mustChangeNickname() {
+        return nicknameChangeReason != null;
+    }
+
+    /** UC-41 passo 4: obbligo di cambio con motivazione; il nickname contestato è conservato. */
+    public void requireNicknameChange(String reason) {
+        this.nicknameChangeReason = reason;
+        this.contestedNickname = nickname;
+    }
+
+    /** UC-05 passo 4: nuovo nickname e fine dell'obbligo. */
+    public void changeNickname(String nickname) {
+        this.nickname = nickname;
+        this.nicknameChangeReason = null;
+        this.contestedNickname = null;
+    }
+
+    /** Nome mostrato agli altri utenti: con un obbligo di cambio in sospeso è «utente{id}» (UC-41 passo 4). */
+    public String displayName() {
+        return mustChangeNickname() ? "utente" + id : nickname;
+    }
+
+    /**
+     * RF 7.12 / UC-C1: durante una sospensione temporanea non si pubblicano recensioni e commenti, non si vota,
+     * non si propongono contenuti e non si inviano segnalazioni.
+     */
+    public void ensureNotSuspended() {
+        if (isSuspended()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, suspensionMessage(suspendedUntil),
+                    java.util.Map.of("suspension", suspendedUntil.toString()));
+        }
+    }
+
+    public static String suspensionMessage(Instant until) {
+        String date = java.time.format.DateTimeFormatter.ofPattern("d/M/yyyy 'alle' HH:mm")
+                .withZone(java.time.ZoneId.systemDefault()).format(until);
+        return "Account sospeso fino al " + date + ": non puoi pubblicare recensioni e commenti, votare, "
+                + "proporre contenuti, seguire utenti e inviare segnalazioni";
+    }
 }

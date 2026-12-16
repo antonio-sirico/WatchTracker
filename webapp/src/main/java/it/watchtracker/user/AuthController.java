@@ -49,7 +49,15 @@ public class AuthController {
 
     @GetMapping("/me")
     public UserDto me(HttpSession session) {
-        return UserDto.from(currentUser.require(session));
+        return UserDto.from(currentUser.requireAllowingNicknameChange(session));
+    }
+
+    public record NicknameRequest(String nickname) {}
+
+    /** UC-05: cambio del nickname imposto dal gestore utenti (UC-41). */
+    @PostMapping("/me/nickname")
+    public UserDto changeNickname(@RequestBody NicknameRequest request, HttpSession session) {
+        return UserDto.from(users.changeNickname(currentUser.requireAllowingNicknameChange(session), request.nickname()));
     }
 
     /** UC-04: visibilità del profilo e sezioni condivise (RF 1.4, RF 4.1, RF 4.4). */

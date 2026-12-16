@@ -122,7 +122,7 @@ public class JikanClient {
         int total = declared != null ? declared : (counted != null ? counted : 0);
         List<ContentDetail.Episode> out = new ArrayList<>(total);
         for (int i = 1; i <= total; i++) {
-            out.add(new ContentDetail.Episode(i, names.get(i), null, null));
+            out.add(new ContentDetail.Episode(i, names.get(i), null, null, null)); // Jikan non fornisce miniature
         }
         return out;
     }

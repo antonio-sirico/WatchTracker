@@ -39,16 +39,17 @@ public class ProfileController {
     public PublicProfileDto view(@PathVariable String nickname) {
         User owner = users.findByNickname(nickname)
                 .filter(User::isPublicProfile)
+                .filter(u -> !u.isPermanentlySuspended() && !u.mustChangeNickname())
                 .orElseThrow(() -> ApiException.notFound(PublicProfileDto.NOT_AVAILABLE));
 
         List<LibraryEntry> entries = library.findAllWithProgress(owner);
 
         List<LibraryEntryDto> libraryView = owner.isShowLibrary()
-                ? entries.stream().map(e -> LibraryEntryDto.summary(e, e.watchedCount())).toList()
+                ? entries.stream().map(e -> LibraryEntryDto.publicSummary(e, e.watchedCount())).toList()
                 : null;
         List<PublicProfileDto.ReviewDto> reviews = owner.isShowReviews()
                 ? entries.stream()
-                        .filter(e -> e.getReview() != null)
+                        .filter(LibraryEntry::hasVisibleReview)
                         .sorted(Comparator.comparing(LibraryEntry::getReviewUpdatedAt).reversed())
                         .map(e -> new PublicProfileDto.ReviewDto(e.getId(), e.getSource(), e.getExternalId(),
                                 e.getType(), e.getTitle(), e.getYear(), e.getPosterUrl(), e.getRating(),
@@ -56,7 +57,7 @@ public class ProfileController {
                         .toList()
                 : null;
 
-        return new PublicProfileDto(owner.getNickname(), owner.getCreatedAt(),
+        return new PublicProfileDto(owner.getId(), owner.getNickname(), owner.getCreatedAt(),
                 owner.isShowLibrary(), owner.isShowStats(), owner.isShowReviews(),
                 libraryView,
                 owner.isShowStats() ? stats.compute(entries) : null,

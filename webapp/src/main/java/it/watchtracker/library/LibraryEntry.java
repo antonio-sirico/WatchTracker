@@ -4,6 +4,7 @@ import it.watchtracker.catalog.ContentDetail;
 import it.watchtracker.catalog.ContentSource;
 import it.watchtracker.catalog.ContentType;
 import it.watchtracker.catalog.Continuation;
+import it.watchtracker.common.PublicationStatus;
 import it.watchtracker.user.User;
 import jakarta.persistence.CascadeType;
 import jakarta.persistence.Column;
@@ -91,6 +92,20 @@ public class LibraryEntry {
     @Column(name = "next_episode_date")
     private LocalDate nextEpisodeDate;
 
+    /**
+     * Controllo dei nuovi episodi (punto 8 dei miglioramenti): data dell'ultimo controllo ed esito, cioè se quel
+     * giorno è stato trovato un nuovo episodio. Salvati sul server per utente e per serie.
+     */
+    @Column(name = "last_check_date")
+    private LocalDate lastCheckDate;
+
+    @Column(name = "last_check_found")
+    private Boolean lastCheckFound;
+
+    /** Giorno in cui sono comparsi gli ultimi nuovi episodi; servono all'ordine della libreria (nuove puntate). */
+    @Column(name = "new_episodes_since")
+    private LocalDate newEpisodesSince;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private WatchStatus status = WatchStatus.DA_VEDERE;
@@ -108,6 +123,11 @@ public class LibraryEntry {
 
     @Column(name = "review_updated_at")
     private Instant reviewUpdatedAt;
+
+    /** Stato della recensione: rimossa da un moderatore (UC-36) o nascosta (UC-42); null se visibile. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "review_status", length = 20)
+    private PublicationStatus reviewStatus;
 
     @Column(name = "added_at", nullable = false, updatable = false)
     private Instant addedAt = Instant.now();
@@ -207,6 +227,13 @@ public class LibraryEntry {
     public Instant getRatedAt() { return ratedAt; }
     public String getReview() { return review; }
     public Instant getReviewUpdatedAt() { return reviewUpdatedAt; }
+    public PublicationStatus getReviewStatus() { return reviewStatus == null ? PublicationStatus.VISIBILE : reviewStatus; }
+    public void setReviewStatus(PublicationStatus reviewStatus) { this.reviewStatus = reviewStatus; }
+
+    /** Recensione presente e visibile agli altri utenti (profilo pubblico). */
+    public boolean hasVisibleReview() {
+        return review != null && PublicationStatus.visible(reviewStatus);
+    }
     public Instant getAddedAt() { return addedAt; }
     public Instant getUpdatedAt() { return updatedAt; }
     public Instant getCompletedAt() { return completedAt; }
@@ -222,6 +249,39 @@ public class LibraryEntry {
      */
     public boolean isSeries() {
         return source != ContentSource.TMDB_MOVIE;
+    }
+
+    public LocalDate getLastCheckDate() { return lastCheckDate; }
+    public Boolean getLastCheckFound() { return lastCheckFound; }
+    public LocalDate getNewEpisodesSince() { return newEpisodesSince; }
+
+    /** Serie con nuovi episodi previsti: il catalogo non la indica come Terminata (anche Prossimamente o non nota). */
+    public boolean expectsNewEpisodes() {
+        return isSeries() && continuation != Continuation.Status.TERMINATA;
+    }
+
+    /**
+     * La serie va interrogata, a meno che oggi il controllo abbia già trovato e aggiunto il nuovo episodio.
+     * Dal giorno successivo il controllo si può rifare.
+     */
+    public boolean needsCheck(LocalDate today) {
+        return expectsNewEpisodes() && !(today.equals(lastCheckDate) && Boolean.TRUE.equals(lastCheckFound));
+    }
+
+    /** Registra l'esito del controllo del giorno; un nuovo episodio trovato resta valido per tutta la giornata. */
+    public void recordCheck(LocalDate today, boolean found) {
+        boolean alreadyFound = today.equals(lastCheckDate) && Boolean.TRUE.equals(lastCheckFound);
+        this.lastCheckDate = today;
+        this.lastCheckFound = found || alreadyFound;
+        if (found) {
+            this.newEpisodesSince = today;
+        }
+    }
+
+    /** Ci sono episodi usciti dopo l'ultimo controllo che li ha trovati e non ancora tutti visti. */
+    public boolean hasNewEpisodes(int watchedEpisodes) {
+        Integer available = availableEpisodes();
+        return isSeries() && newEpisodesSince != null && available != null && watchedEpisodes < available;
     }
 
     public Optional<Continuation> continuation() {

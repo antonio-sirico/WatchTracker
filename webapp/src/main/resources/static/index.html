@@ -17,17 +17,22 @@
       <a class="nav-link" href="#/search" data-view="search">Cerca</a>
       <a class="nav-link" href="#/library" data-view="library" data-needs-auth>Libreria</a>
       <a class="nav-link" href="#/stats" data-view="stats" data-needs-auth>Statistiche</a>
+      <a class="nav-link" href="#/groups" data-view="groups" data-needs-auth>Gruppi</a>
+      <a class="nav-link" href="#/notifications" data-view="notifications" data-needs-auth>Notifiche <span id="groups-badge" class="count-badge hidden"></span></a>
       <a class="nav-link" href="#/profile" data-view="profile" data-needs-auth>Profilo</a>
+      <a class="nav-link hidden" href="#/moderation" data-view="moderation" data-needs-moderator>Moderazione</a>
     </nav>
     <div class="session" id="session"></div>
   </header>
+
+  <!-- UC-02.3 / UC-C1: avviso di sospensione temporanea (mockup M2) -->
+  <div id="suspension-banner" class="suspension-banner hidden" role="status"></div>
 
   <main>
     <!-- UC-06 Ricerca -->
     <section id="view-search" class="view">
       <form id="search-form" class="search" autocomplete="off" novalidate>
         <input id="search-input" type="search" placeholder="Cerca un film, una serie TV o un anime..." maxlength="100" aria-label="Testo di ricerca">
-        <button type="submit">Cerca</button>
       </form>
       <p class="error" id="search-error"></p>
       <div id="search-warnings" class="warnings"></div>
@@ -40,6 +45,13 @@
       <div class="view-head">
         <h1>La mia libreria</h1>
         <p id="library-status" class="muted"></p>
+      </div>
+      <!-- Punto 7: due righe orizzontali (Serie e anime, Film); cliccandone una si apre la vista completa -->
+      <div id="library-rows"></div>
+      <div id="library-full" class="hidden">
+      <div class="library-full-head">
+        <a href="#/library" class="back-link">‹ Libreria</a>
+        <h2 id="library-full-title"></h2>
       </div>
       <form id="library-filters" class="filters" novalidate>
         <label>Tipologia
@@ -77,6 +89,7 @@
         <label>al <input type="date" name="to"></label>
         <label>Ordina per
           <select name="sort">
+            <option value="default">Stato e nuove puntate</option>
             <option value="addedAt">Data di aggiunta</option>
             <option value="title">Titolo</option>
             <option value="genre">Genere</option>
@@ -92,7 +105,13 @@
         <button type="button" id="library-reset">Azzera filtri</button>
       </form>
       <p class="error" id="library-error"></p>
-      <div id="library" class="grid"></div>
+      <div id="library"></div>
+      </div>
+    </section>
+
+    <!-- UC-25–UC-33 Gruppi di visione (punto 6: accesso dal menu principale) -->
+    <section id="view-groups" class="view hidden">
+      <div id="groups-root"></div>
     </section>
 
     <!-- UC-19 Dashboard -->
@@ -153,6 +172,26 @@
       </div>
     </section>
 
+    <!-- Notifiche (gruppi e moderazione) -->
+    <section id="view-notifications" class="view hidden">
+      <div id="notifications-root"></div>
+    </section>
+
+    <!-- UC-09 Regole della community -->
+    <section id="view-rules" class="view hidden">
+      <div id="rules-root"></div>
+    </section>
+
+    <!-- UC-37 Ricorso -->
+    <section id="view-appeal" class="view hidden">
+      <div id="appeal-root"></div>
+    </section>
+
+    <!-- UC-35–UC-42 Area Moderazione (mockup M8) -->
+    <section id="view-moderation" class="view hidden">
+      <div id="moderation-root"></div>
+    </section>
+
     <!-- UC-08 Profilo pubblico -->
     <section id="view-public" class="view hidden">
       <div id="public-profile"></div>
@@ -164,6 +203,7 @@
     <p>Dati su film e serie TV forniti da <a href="https://www.themoviedb.org/" target="_blank" rel="noopener">TMDB</a>.
       This product uses the TMDB API but is not endorsed or certified by TMDB.
       Dati sugli anime da <a href="https://myanimelist.net/" target="_blank" rel="noopener">MyAnimeList</a> tramite <a href="https://jikan.moe/" target="_blank" rel="noopener">Jikan</a>.</p>
+    <p><a href="#/rules">Regole della community</a></p>
   </footer>
 
   <!-- UC-07 Scheda contenuto -->
@@ -204,6 +244,95 @@
   </dialog>
 
   <!-- Finestra di conferma generica (UC-12, UC-14, UC-15, UC-21) -->
+  <!-- UC-25 Creazione gruppo -->
+  <dialog id="group-create">
+    <button class="close" data-close aria-label="Chiudi">&times;</button>
+    <h2>Crea un gruppo di visione</h2>
+    <form id="group-create-form" class="stack" novalidate>
+      <label>Nome del gruppo
+        <input type="text" name="name" maxlength="40" placeholder="Es. Serate anime" autocomplete="off">
+      </label>
+      <p class="error" data-error="name"></p>
+      <label>Descrizione (facoltativa)
+        <textarea name="description" maxlength="300" placeholder="Di cosa si occupa il gruppo?"></textarea>
+      </label>
+      <p class="error" data-error="description"></p>
+      <p class="muted">Il gruppo è privato: dopo averlo creato inviti i membri dalla sua pagina.</p>
+      <div class="row">
+        <button type="button" data-close>Annulla</button>
+        <button type="submit" class="primary">Crea gruppo</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- UC-28 Proposta di un contenuto (include UC-06) -->
+  <dialog id="group-propose">
+    <button class="close" data-close aria-label="Chiudi">&times;</button>
+    <h2>Proponi un contenuto</h2>
+    <input id="propose-input" type="search" placeholder="Cerca un film, una serie TV o un anime..." maxlength="100" aria-label="Testo di ricerca">
+    <p class="error" id="propose-error"></p>
+    <p class="muted" id="propose-status"></p>
+    <ul id="propose-results" class="propose-results"></ul>
+  </dialog>
+
+  <!-- UC-33 Discussione di un episodio -->
+  <dialog id="group-discussion">
+    <button class="close" data-close aria-label="Chiudi">&times;</button>
+    <h2 id="discussion-title"></h2>
+    <div id="discussion-body"></div>
+    <form id="discussion-form" class="stack" novalidate>
+      <textarea name="text" maxlength="1000" placeholder="Scrivi un commento..."></textarea>
+      <p class="error" data-error="text"></p>
+      <div class="row"><button type="submit" class="primary">Pubblica</button></div>
+    </form>
+  </dialog>
+
+  <!-- UC-34 Segnalazione di un contenuto -->
+  <dialog id="report-dialog">
+    <button class="close" data-close aria-label="Chiudi">&times;</button>
+    <h2>Segnala</h2>
+    <p class="muted" id="report-what"></p>
+    <form id="report-form" class="stack" novalidate>
+      <label>Motivo
+        <select name="reason">
+          <option value="">Seleziona il motivo</option>
+          <option value="LINGUAGGIO_OFFENSIVO">Linguaggio offensivo</option>
+          <option value="SPAM">Spam</option>
+          <option value="SPOILER">Spoiler non segnalato</option>
+          <option value="INAPPROPRIATO">Contenuto inappropriato</option>
+          <option value="ALTRO">Altro</option>
+        </select>
+      </label>
+      <p class="error" data-error="reason"></p>
+      <label>Descrizione (al massimo 500 caratteri, obbligatoria se il motivo è Altro)
+        <textarea name="description" maxlength="500"></textarea>
+      </label>
+      <p class="error" data-error="description"></p>
+      <p class="error" data-error="form"></p>
+      <div class="row">
+        <button type="button" data-close>Annulla</button>
+        <button type="submit" class="primary">Invia segnalazione</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- UC-05 Cambio nickname obbligatorio -->
+  <dialog id="nickname-dialog">
+    <h2>Scegli un nuovo nickname</h2>
+    <p>Il gestore utenti ha chiesto di cambiare il tuo nickname.</p>
+    <p class="muted" id="nickname-reason"></p>
+    <form id="nickname-form" class="stack" novalidate>
+      <label>Nuovo nickname
+        <input type="text" name="nickname" maxlength="20" autocomplete="off">
+      </label>
+      <p class="error" data-error="nickname"></p>
+      <div class="row">
+        <button type="button" id="nickname-logout">Esci</button>
+        <button type="submit" class="primary">Conferma</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="confirm">
     <h3 id="confirm-title"></h3>
     <div id="confirm-body"></div>
@@ -213,5 +342,7 @@
   <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="app.js"></script>
+  <script src="groups.js"></script>
+  <script src="moderation.js"></script>
 </body>
 </html>

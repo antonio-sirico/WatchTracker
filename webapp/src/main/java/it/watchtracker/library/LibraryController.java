@@ -71,6 +71,12 @@ public class LibraryController {
         return library.markEpisodes(currentUser.require(session), request);
     }
 
+    /** Punto 8 dei miglioramenti: controllo dei nuovi episodi, a ogni accesso e dopo un episodio segnato. */
+    @PostMapping("/check-new-episodes")
+    public LibraryService.CheckResult checkNewEpisodes(HttpSession session) {
+        return library.checkNewEpisodes(currentUser.require(session));
+    }
+
     /** Registrazione di un film come visto o non visto. */
     @PostMapping("/film")
     public LibraryService.MarkResult markFilm(@Valid @RequestBody MarkFilmRequest request, HttpSession session) {

@@ -6,13 +6,16 @@ import it.watchtracker.catalog.ContentSource;
 import it.watchtracker.common.ApiException;
 import it.watchtracker.user.User;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class LibraryService {
@@ -22,17 +25,81 @@ public class LibraryService {
     public static final String NOT_IN_LIBRARY = "Contenuto non presente in libreria";
 
     public static final String FILM_NOT_ABANDONABLE = "Un film non può essere abbandonato";
+    /** UC-36: la recensione rimossa è conservata per il ricorso e non si modifica. */
+    public static final String REVIEW_REMOVED = "Questo contenuto è stato rimosso dalla moderazione";
+
     public static final String NOT_IN_PROGRESS = "Puoi abbandonare solo una serie in corso, con almeno un episodio visto";
 
     /** Esito della registrazione di episodi o di un film: voce aggiornata, se è stata inserita ora (RF 3.17), modifiche. */
     public record MarkResult(LibraryEntryDto entry, boolean added, int changed) {}
 
+    /** Esito del controllo dei nuovi episodi: serie interrogate e serie in cui è stato trovato un nuovo episodio. */
+    public record CheckResult(int checked, int found) {}
+
     private final LibraryRepository repository;
     private final CatalogService catalog;
+    private final TransactionTemplate transactions;
 
-    public LibraryService(LibraryRepository repository, CatalogService catalog) {
+    public LibraryService(LibraryRepository repository, CatalogService catalog, PlatformTransactionManager txManager) {
         this.repository = repository;
         this.catalog = catalog;
+        this.transactions = new TransactionTemplate(txManager);
+    }
+
+    /**
+     * Controllo dei nuovi episodi (punto 8 dei miglioramenti), a ogni accesso e quando l'utente segna un episodio:
+     * si interrogano le serie della libreria con nuovi episodi previsti, tranne quelle per cui oggi il controllo
+     * ha già trovato il nuovo episodio. Le chiamate ai cataloghi avvengono fuori dalle transazioni; ogni serie si
+     * salva per conto suo. Se un catalogo non risponde la serie resta da controllare.
+     */
+    public CheckResult checkNewEpisodes(User user) {
+        LocalDate today = LocalDate.now();
+        List<Long> due = transactions.execute(tx -> repository.findByUserOrderByAddedAtDesc(user).stream()
+                .filter(e -> e.needsCheck(today))
+                .map(LibraryEntry::getId)
+                .toList());
+        int checked = 0;
+        int found = 0;
+        for (Long id : due) {
+            Optional<LibraryEntry> current = repository.findById(id);
+            if (current.isEmpty()) {
+                continue;
+            }
+            ContentDetail detail;
+            try {
+                detail = catalog.detail(current.get().getSource(), current.get().getExternalId());
+            } catch (RuntimeException unavailable) {
+                continue;
+            }
+            Boolean newEpisode = transactions.execute(tx -> repository.findById(id)
+                    .map(entry -> {
+                        boolean added = applyDetail(entry, detail);
+                        entry.recordCheck(today, added);
+                        repository.save(entry);
+                        return added;
+                    }).orElse(null));
+            if (newEpisode != null) {
+                checked++;
+                if (newEpisode) {
+                    found++;
+                }
+            }
+        }
+        return new CheckResult(checked, found);
+    }
+
+    /**
+     * Aggiorna i dati di catalogo e lo stato; restituisce true se sono usciti nuovi episodi. Completato torna In
+     * corso; lo stato di una serie Abbandonata non cambia.
+     */
+    private static boolean applyDetail(LibraryEntry entry, ContentDetail detail) {
+        Integer before = entry.availableEpisodes();
+        entry.applySnapshot(detail);
+        Integer after = entry.availableEpisodes();
+        if (after != null || !entry.isSeries()) {
+            entry.recalculateStatus();
+        }
+        return entry.isSeries() && before != null && after != null && after > before;
     }
 
     /** RF 2.8: elenco dei contenuti in libreria con stato e avanzamento. */
@@ -150,9 +217,14 @@ public class LibraryService {
         if (entry.getStatus() != WatchStatus.COMPLETATO) {
             throw new ApiException(HttpStatus.CONFLICT, RatingRequest.NOT_COMPLETED);
         }
+        user.ensureNotSuspended(); // UC-17 passo 3, UC-C1
+        boolean removed = entry.getReview() != null && !entry.hasVisibleReview();
+        if (removed && request.review() != null) {
+            throw ApiException.conflict(REVIEW_REMOVED);
+        }
         Instant now = Instant.now();
         entry.setRating(request.rating(), now);
-        if (request.review() != null || entry.getReview() == null) {
+        if (!removed && (request.review() != null || entry.getReview() == null)) {
             entry.setReview(request.review(), now);
         }
         return LibraryEntryDto.full(repository.save(entry));
@@ -163,7 +235,7 @@ public class LibraryService {
     public LibraryEntryDto removeRating(User user, Long entryId, boolean alsoReview) {
         LibraryEntry entry = find(user, entryId);
         entry.setRating(null, null);
-        if (alsoReview) {
+        if (alsoReview && (entry.getReview() == null || entry.hasVisibleReview())) {
             entry.setReview(null, null);
         }
         return LibraryEntryDto.full(repository.save(entry));
@@ -182,6 +254,12 @@ public class LibraryService {
         if (review != null && !review.isBlank() && entry.getStatus() != WatchStatus.COMPLETATO) {
             throw new ApiException(HttpStatus.CONFLICT, RatingRequest.NOT_COMPLETED);
         }
+        if (entry.getReview() != null && !entry.hasVisibleReview()) {
+            throw ApiException.conflict(REVIEW_REMOVED);
+        }
+        if (review != null && !review.isBlank()) {
+            user.ensureNotSuspended(); // UC-C1
+        }
         entry.setReview(review, Instant.now());
         return LibraryEntryDto.full(repository.save(entry));
     }
@@ -191,9 +269,8 @@ public class LibraryService {
     public Optional<LibraryEntryDto> refreshSnapshot(User user, ContentDetail detail) {
         return repository.findByUserAndSourceAndExternalId(user, detail.source(), detail.externalId())
                 .map(entry -> {
-                    entry.applySnapshot(detail);
-                    if (entry.availableEpisodes() != null || !entry.isSeries()) {
-                        entry.recalculateStatus();
+                    if (applyDetail(entry, detail)) {
+                        entry.recordCheck(LocalDate.now(), true);
                     }
                     return LibraryEntryDto.full(repository.save(entry));
                 });

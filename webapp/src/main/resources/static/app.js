@@ -31,6 +31,7 @@ const state = {
   results: [],
   library: [],
   view: 'search',
+  libraryGroup: null,  // punto 7: null = righe, 'serie' o 'film' = vista completa
   detail: null,        // scheda aperta: { content, entry, openSeasons }
   pendingBackup: null, // testo del file di backup in attesa di conferma (UC-21)
 };
@@ -56,6 +57,8 @@ async function api(path, options = {}) {
     const err = new Error(data.message || `Errore ${res.status}`);
     err.status = res.status;
     err.fields = data.fields || {};
+    // UC-05: finché il nickname non è cambiato le funzioni riservate non sono disponibili
+    if (err.fields.nicknameChange && typeof openNicknameDialog === 'function') openNicknameDialog(err.fields.nicknameChange);
     throw err;
   }
   return data;
@@ -197,6 +200,7 @@ function renderSession() {
     $('#open-register').addEventListener('click', () => openAuth('register'));
   }
   $$('[data-needs-auth]').forEach((b) => b.classList.toggle('hidden', !state.user));
+  renderModerationSession(); // moderation.js: menu Moderazione, avviso di sospensione, UC-05
 }
 
 async function loadSession() {
@@ -213,6 +217,7 @@ async function logout() {
   state.user = null;
   state.library = [];
   renderSession();
+  loadNotifications();
   location.hash = '#/search';
   toast('Sessione terminata');
 }
@@ -265,6 +270,8 @@ function bindAuthForm(form, path, successMessage, validate) {
       await loadLibrary(true);
       route();
       if (state.detail) renderDetail();
+      checkNewEpisodes(); // punto 8: a ogni accesso
+      loadNotifications();
     } catch (err) {
       showFieldErrors(form, err);
     }
@@ -273,20 +280,45 @@ function bindAuthForm(form, path, successMessage, validate) {
 
 /* ---------------------------------------------------------- ricerca (UC-06) */
 
-async function search(query) {
+/** Attesa dopo l'ultimo tasto prima di interrogare i cataloghi (limiti di chiamata di TMDB e Jikan). */
+const SEARCH_DELAY_MS = 400;
+let searchTimer = null;
+let searchController = null; // ricerca in corso, annullata se il testo cambia
+
+/** La ricerca parte da sola mentre si scrive (UC-06): ogni modifica del testo riavvia l'attesa. */
+function scheduleSearch(query, delay = SEARCH_DELAY_MS) {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => search(query), delay);
+}
+
+/** Invio avvia subito la ricerca; a campo vuoto segnala la lunghezza minima (UC-C3). */
+function searchNow(query) {
+  clearTimeout(searchTimer);
+  search(query, true);
+}
+
+async function search(query, explicit = false) {
   const status = $('#search-status');
   const warnings = $('#search-warnings');
   const error = $('#search-error');
+  searchController?.abort();
+  searchController = null;
   error.textContent = '';
   if (query.length < 2 || query.length > 100) {
-    error.textContent = MSG.searchMin;
+    // testo cancellato o troppo corto: si tolgono i risultati della ricerca precedente
+    status.textContent = '';
+    warnings.innerHTML = '';
+    state.results = [];
+    renderResults();
+    if (query.length > 0 || explicit) error.textContent = MSG.searchMin;
     return;
   }
+  const controller = new AbortController();
+  searchController = controller;
   status.textContent = 'Ricerca in corso...';
-  warnings.innerHTML = '';
-  $('#results').innerHTML = '';
   try {
-    const data = await api(`/api/catalog/search?q=${encodeURIComponent(query)}`);
+    const data = await api(`/api/catalog/search?q=${encodeURIComponent(query)}`, { signal: controller.signal });
+    if (controller.signal.aborted) return;
     state.results = data.results;
     warnings.innerHTML = data.warnings.map((w) => `<div class="warning">${escapeHtml(w)}</div>`).join('');
     status.textContent = data.results.length
@@ -294,9 +326,12 @@ async function search(query) {
       : MSG.noResults(data.query);
     renderResults();
   } catch (err) {
+    if (controller.signal.aborted) return; // sostituita da una ricerca più recente
     status.textContent = '';
     if (err.fields?.q) error.textContent = err.fields.q;
     else toast(err.message, true);
+  } finally {
+    if (searchController === controller) searchController = null;
   }
 }
 
@@ -350,8 +385,30 @@ async function openDetail(source, id) {
       sourceName: SOURCE_LABEL[entry.source], unavailable: catalogError,
     };
   }
+  content.seasons = visibleSeasons(content.seasons);
   state.detail = { content, entry, openSeasons: new Set() };
   renderDetail();
+}
+
+/** Data di oggi nel formato del catalogo (AAAA-MM-GG), nel fuso dell'utente. */
+function todayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** Punto 8: un episodio annunciato compare dal giorno previsto per l'uscita; le stagioni senza episodi usciti non si mostrano. */
+function visibleSeasons(seasons) {
+  const today = todayIso();
+  return (seasons || [])
+    .map((s) => ({ ...s, episodes: s.episodes.filter((e) => !e.airDate || e.airDate <= today) }))
+    .filter((s) => s.episodes.length);
+}
+
+/** Punto 1: miniatura dell'episodio; senza immagine dal catalogo (anime di Jikan) un riquadro con il numero. */
+function episodeThumbHtml(e) {
+  return e.stillUrl
+    ? `<img class="ep-thumb" src="${escapeHtml(e.stillUrl)}" alt="" loading="lazy" onerror="this.classList.add('empty');this.removeAttribute('src')">`
+    : '<span class="ep-thumb empty" aria-hidden="true">&#9654;</span>';
 }
 
 function episodeKey(season, episode) {
@@ -432,6 +489,7 @@ function renderLibraryBox() {
   bindFilmCheck();
   $('#remove-entry').addEventListener('click', () => removeEntry(entry, true));
   if (completed) bindRatingBox(entry);
+  $('[data-appeal-review]')?.addEventListener('click', () => openRemovalAppeal(entry.id));
 }
 
 /** Film: una sola casella «Visto» che porta a Completato o a Da vedere. */
@@ -455,7 +513,24 @@ function savedRatingHtml(entry) {
       <div class="row"><strong>Il tuo rating</strong> ${starsHtml(entry.rating)}
         <span class="muted">per modificarlo completa di nuovo il contenuto</span></div>
       ${entry.review ? `<div class="review-text">${escapeHtml(entry.review)}</div>` : ''}
+      ${reviewRemoved(entry) ? removedReviewHtml(entry) : ''}
     </div>`;
+}
+
+/** UC-18.1: la recensione rimossa da un moderatore non si modifica né si elimina. */
+const reviewRemoved = (entry) => entry.review && entry.reviewStatus === 'RIMOSSA';
+
+function removedReviewHtml(entry) {
+  return `<div class="notice">Questo contenuto è stato rimosso dalla moderazione.
+      <button class="link small" data-appeal-review="${entry.id}">Presenta ricorso</button></div>`;
+}
+
+async function openRemovalAppeal(entryId) {
+  try {
+    const { sanctionId } = await api(`/api/appeals/removal?type=RECENSIONE&id=${entryId}`);
+    $('#detail').close();
+    location.hash = `#/appeal/${sanctionId}`;
+  } catch (err) { toast(err.message, true); }
 }
 
 function ratingBoxHtml(entry) {
@@ -469,13 +544,14 @@ function ratingBoxHtml(entry) {
         </span>
         ${r ? `<button class="small" id="remove-rating">Rimuovi rating</button>` : '<span class="muted">Scegli le stelle per valutare</span>'}
       </div>
+      ${reviewRemoved(entry) ? `<div class="review-text">${escapeHtml(entry.review)}</div>${removedReviewHtml(entry)}` : `
       <label class="muted">Recensione (facoltativa, 10–2000 caratteri)
         <textarea id="review-input" maxlength="2000" placeholder="Scrivi una recensione...">${escapeHtml(entry.review || '')}</textarea>
-      </label>
+      </label>`}
       <p class="error" id="rating-error"></p>
       <div class="row">
         <button class="primary small" id="save-rating">Salva</button>
-        ${entry.review ? `<button class="small danger" id="delete-review">Elimina recensione</button>
+        ${entry.review && !reviewRemoved(entry) ? `<button class="small danger" id="delete-review">Elimina recensione</button>
           <span class="muted">aggiornata il ${formatDate(entry.reviewUpdatedAt, { day: 'numeric', month: 'short', year: 'numeric' })}</span>` : ''}
       </div>
     </div>`;
@@ -493,11 +569,11 @@ function bindRatingBox(entry) {
   $('#save-rating').addEventListener('click', async () => {
     const error = $('#rating-error');
     error.textContent = '';
-    const review = $('#review-input').value.trim();
+    const review = $('#review-input')?.value.trim() ?? '';
     if (chosen < 1 || chosen > 5) { error.textContent = MSG.ratingRange; return; }
     if (review && (review.length < 10 || review.length > 2000)) { error.textContent = MSG.reviewLength; return; }
     try {
-      const updated = await api(`/api/library/${entry.id}/rating`, { method: 'PUT', body: { rating: chosen, review: review || null } });
+      const updated = await api(`/api/library/${entry.id}/rating`, { method: 'PUT', body: { rating: chosen, review: reviewRemoved(entry) ? null : review || null } });
       replaceEntry(updated);
       toast('Rating salvato');
       renderDetail();
@@ -508,7 +584,7 @@ function bindRatingBox(entry) {
   $('#remove-rating')?.addEventListener('click', async () => {
     // UC-17 E4: se c'è una recensione si chiede se eliminare anche quella
     let alsoReview = false;
-    if (entry.review) {
+    if (entry.review && !reviewRemoved(entry)) {
       const choice = await ask({
         title: 'Rimuovere il rating?',
         body: 'Vuoi eliminare anche la recensione associata?',
@@ -545,7 +621,17 @@ function renderSeasons(seen) {
     return;
   }
   const canMark = !!state.user;
-  box.innerHTML = `<div class="seasons">${d.seasons.map((s) => {
+  const seriesTotal = d.seasons.reduce((n, s) => n + s.episodes.length, 0);
+  const seriesWatched = d.seasons.reduce((n, s) => n + s.episodes.filter((e) => seen.has(episodeKey(s.number, e.number))).length, 0);
+  const seriesAll = seriesTotal > 0 && seriesWatched === seriesTotal;
+  // Punto 2 dei miglioramenti: casella sull'intera serie, sopra le stagioni
+  const seriesRow = canMark && seriesTotal ? `
+    <label class="series-row">
+      <input type="checkbox" class="series-check" ${seriesAll ? 'checked' : ''} data-all="${seriesAll}" data-partial="${seriesWatched > 0 && !seriesAll}" aria-label="Serie vista: tutte le stagioni" title="${seriesAll ? 'Vista: clicca per segnare tutta la serie come non vista' : 'Segna tutta la serie come vista'}">
+      <span class="grow">Tutta la serie</span>
+      <span class="muted">${seriesWatched}/${seriesTotal} episodi</span>
+    </label>` : '';
+  box.innerHTML = `${seriesRow}<div class="seasons">${d.seasons.map((s) => {
     const total = s.episodes.length;
     const watched = s.episodes.filter((e) => seen.has(episodeKey(s.number, e.number))).length;
     return `
@@ -561,9 +647,10 @@ function renderSeasons(seen) {
           const label = e.name || `Episodio ${e.number}`;
           return `<li class="episode ${isSeen ? 'seen' : ''}">
             ${canMark ? `<input type="checkbox" class="ep-check" data-season="${s.number}" data-episode="${e.number}" ${isSeen ? 'checked' : ''} aria-label="Visto: S${s.number} E${e.number} ${escapeHtml(label)}" title="${isSeen ? 'Visto: clicca per segnare come non visto' : 'Segna come visto'}">` : ''}
+            ${episodeThumbHtml(e)}
             <span class="num">E${e.number}</span>
             <span class="name">${escapeHtml(label)}</span>
-            ${e.airDate ? `<span class="date">${formatDate(e.airDate, { day: 'numeric', month: 'short', year: 'numeric' })}</span>` : ''}
+            ${e.airDate ? `<span class="date">${e.airDate === todayIso() ? 'Oggi' : formatDate(e.airDate, { day: 'numeric', month: 'short', year: 'numeric' })}</span>` : ''}
           </li>`;
         }).join('')}</ul>
       </details>`;
@@ -578,9 +665,17 @@ function renderSeasons(seen) {
 
   if (!canMark) return;
   // stagione vista solo in parte: checkbox in stato indeterminato
-  $$('.season-check[data-partial="true"]', box).forEach((c) => { c.indeterminate = true; });
+  $$('.season-check[data-partial="true"], .series-check[data-partial="true"]', box).forEach((c) => { c.indeterminate = true; });
   // Stagione intera (UC-15; la rimozione dell'intera stagione è un'estensione non prevista dal RAD).
   // preventDefault evita sia il cambio della checkbox (che torna allo stato salvato) sia l'apertura/chiusura della stagione.
+  // Serie intera: come la stagione, la casella torna allo stato salvato finché l'utente non conferma
+  box.addEventListener('click', (e) => {
+    const check = e.target.closest('input.series-check');
+    if (!check) return;
+    e.preventDefault();
+    if (check.dataset.all === 'true') unmarkSeries();
+    else markSeries();
+  });
   box.addEventListener('click', (e) => {
     const check = e.target.closest('input.season-check');
     if (!check) return;
@@ -742,6 +837,35 @@ async function unmarkSeason(seasonNumber) {
   await sendEpisodes(watched, false);
 }
 
+/** Tutti gli episodi di tutte le stagioni, nell'ordine del catalogo. */
+function allEpisodes(seasons) {
+  return seasons.flatMap((s) => s.episodes.map((e) => ({ season: s.number, episode: e.number })));
+}
+
+/** Punto 2 dei miglioramenti: segna come visti tutti gli episodi non visti di tutte le stagioni. */
+async function markSeries() {
+  const { content: d, entry } = state.detail;
+  const seen = watchedSet(entry);
+  const missing = allEpisodes(d.seasons).filter((p) => !seen.has(episodeKey(p.season, p.episode)));
+  if (!missing.length) { toast('Hai già visto tutti gli episodi di questa serie'); return; }
+  const ok = await confirmDialog(`Segnare "${d.title}" come vista?`,
+    `Saranno contrassegnati come visti ${missing.length} episod${missing.length === 1 ? 'io' : 'i'} di tutte le stagioni.`, 'Segna come vista');
+  if (!ok) return;
+  await sendEpisodes(missing, true);
+}
+
+/** Annullamento: segna come non visti tutti gli episodi visti della serie. */
+async function unmarkSeries() {
+  const { content: d, entry } = state.detail;
+  const seen = watchedSet(entry);
+  const watched = allEpisodes(d.seasons).filter((p) => seen.has(episodeKey(p.season, p.episode)));
+  if (!watched.length) return;
+  const ok = await confirmDialog(`Segnare "${d.title}" come non vista?`,
+    `${watched.length} episod${watched.length === 1 ? 'io sarà segnato' : 'i saranno segnati'} come non vist${watched.length === 1 ? 'o' : 'i'}.`, 'Segna come non vista', true);
+  if (!ok) return;
+  await sendEpisodes(watched, false);
+}
+
 async function sendEpisodes(episodes, watched) {
   const { content: d, entry: before } = state.detail;
   try {
@@ -755,12 +879,40 @@ async function sendEpisodes(episodes, watched) {
     else toast(result.changed === 1 ? 'Episodio segnato come non visto' : `${result.changed} episodi segnati come non visti`);
     if (before && before.status !== result.entry.status && !result.added) toast(`Stato aggiornato: ${STATUS_LABEL[result.entry.status]}`);
     renderDetail();
+    if (watched) checkNewEpisodes(); // punto 8: anche segnando un episodio
   } catch (err) {
     toast(err.message, true);
   }
 }
 
 /* -------------------------------------------------------- libreria (UC-11) */
+
+let checkingEpisodes = false;
+
+/**
+ * Punto 8: controllo dei nuovi episodi delle serie non Terminate, eseguito in background senza avvisi.
+ * Se trova nuovi episodi aggiorna libreria, dashboard e scheda aperta.
+ */
+async function checkNewEpisodes() {
+  if (!state.user || checkingEpisodes) return;
+  checkingEpisodes = true;
+  try {
+    const r = await api('/api/library/check-new-episodes', { method: 'POST' });
+    if (!r.found) return;
+    await loadLibrary(true);
+    if (state.view === 'stats') loadStats();
+    const d = state.detail?.content;
+    // scheda aperta di un contenuto in libreria: stato e avanzamento aggiornati
+    if (d && state.detail.entry) {
+      state.detail.entry = await api(`/api/library/entry?source=${d.source}&externalId=${encodeURIComponent(d.externalId)}`);
+      renderDetail();
+    }
+  } catch {
+    // il controllo è silenzioso: riprova al prossimo accesso o al prossimo episodio segnato
+  } finally {
+    checkingEpisodes = false;
+  }
+}
 
 async function loadLibrary(silent = false) {
   if (!state.user) return;
@@ -786,7 +938,76 @@ function renderGenreOptions() {
   select.innerHTML = `<option value="">Tutti</option>${genres.map((g) => `<option value="${escapeHtml(g)}" ${g === current ? 'selected' : ''}>${escapeHtml(g)}</option>`).join('')}`;
 }
 
+/** Punto 7: righe della libreria. I film d'animazione stanno con i film. */
+const LIBRARY_GROUPS = {
+  serie: { title: 'Serie e anime', match: (e) => !isMovie(e), statuses: ['IN_CORSO', 'DA_VEDERE', 'COMPLETATO', 'ABBANDONATO'] },
+  film: { title: 'Film', match: (e) => isMovie(e), statuses: ['DA_VEDERE', 'COMPLETATO'] },
+};
+const ROW_PREVIEW = 12;
+const STATUS_ORDER = ['IN_CORSO', 'DA_VEDERE', 'COMPLETATO', 'ABBANDONATO'];
+
+/**
+ * Ordine predefinito: per stato (In corso, Da vedere, Completato, Abbandonato); dentro lo stato prima le serie
+ * con nuove puntate, poi quelle non terminate in attesa di episodi, infine le Terminate; a parità, le aggiunte più recenti.
+ */
+function seriesRank(e) {
+  if (isMovie(e)) return 0;
+  if (e.newEpisodes) return 0;
+  return e.continuation?.status === 'TERMINATA' ? 2 : 1;
+}
+
+function defaultOrder(a, b) {
+  return STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status)
+    || seriesRank(a) - seriesRank(b)
+    || b.addedAt.localeCompare(a.addedAt);
+}
+
+function libraryCardHtml(e) {
+  return `
+    <article class="card ${e.status === 'ABBANDONATO' ? 'abandoned' : ''}" data-entry="${e.id}">
+      ${posterHtml(e.posterUrl)}
+      <div class="card-body">
+        <div class="card-title">${escapeHtml(e.title)}</div>
+        <div class="card-meta">${badge(e.type)} ${e.year ? `<span>${e.year}</span>` : ''} ${starsHtml(e.rating)}</div>
+        ${statusHtml(e.status)}
+        ${e.newEpisodes ? '<span class="new-episodes">Nuove puntate</span>' : ''}
+        ${progressHtml(e)}
+        <div class="row"><button class="danger" data-remove>Rimuovi</button></div>
+      </div>
+    </article>`;
+}
+
 function renderLibrary() {
+  const group = LIBRARY_GROUPS[state.libraryGroup];
+  $('#library-rows').classList.toggle('hidden', !!group);
+  $('#library-full').classList.toggle('hidden', !group);
+  if (!group) renderLibraryRows();
+  else renderLibraryFull(group);
+}
+
+/** Vista iniziale: una riga per gruppo con i primi titoli nell'ordine predefinito. */
+function renderLibraryRows() {
+  const status = $('#library-status');
+  status.textContent = state.library.length ? `${state.library.length} contenuti` : MSG.libraryEmpty;
+  $('#library-rows').innerHTML = state.library.length ? Object.entries(LIBRARY_GROUPS).map(([key, g]) => {
+    const entries = state.library.filter(g.match).sort(defaultOrder);
+    return `
+      <section class="library-row">
+        <a class="library-row-head" href="#/library/${key}">
+          <h2>${g.title}</h2>
+          <span class="muted">${entries.length} contenut${entries.length === 1 ? 'o' : 'i'}</span>
+          ${entries.length ? '<span class="see-all">Vedi tutti ›</span>' : ''}
+        </a>
+        ${entries.length
+          ? `<div class="strip">${entries.slice(0, ROW_PREVIEW).map(libraryCardHtml).join('')}</div>`
+          : '<p class="muted">Nessun contenuto.</p>'}
+      </section>`;
+  }).join('') : '';
+}
+
+/** Vista completa di un gruppo: filtri e ordinamento di UC-11, con l'ordine predefinito per stato. */
+function renderLibraryFull(group) {
+  $('#library-full-title').textContent = group.title;
   renderGenreOptions();
   const f = libraryFilters();
   const error = $('#library-error');
@@ -797,7 +1018,8 @@ function renderLibrary() {
     error.textContent = MSG.dateRange;
     $('#library-filters [name=from]').classList.add('invalid');
   }
-  let entries = state.library.filter((e) => {
+  const inGroup = state.library.filter(group.match);
+  let entries = inGroup.filter((e) => {
     if (f.type && e.type !== f.type) return false;
     if (f.status && e.status !== f.status) return false;
     if (f.genre && !(e.genres || []).includes(f.genre)) return false;
@@ -808,31 +1030,34 @@ function renderLibrary() {
     if (f.to && added > f.to) return false;
     return true;
   });
-  const dir = f.dir === 'asc' ? 1 : -1;
-  const cmp = {
-    title: (a, b) => a.title.localeCompare(b.title, 'it'),
-    genre: (a, b) => ((a.genres || [])[0] || '').localeCompare((b.genres || [])[0] || '', 'it'),
-    rating: (a, b) => (a.rating || 0) - (b.rating || 0),
-    addedAt: (a, b) => a.addedAt.localeCompare(b.addedAt),
-  }[f.sort || 'addedAt'];
-  entries = entries.sort((a, b) => cmp(a, b) * dir);
+  const sort = f.sort || 'default';
+  if (sort === 'default') {
+    entries = entries.sort(defaultOrder);
+  } else {
+    const dir = f.dir === 'asc' ? 1 : -1;
+    const cmp = {
+      title: (a, b) => a.title.localeCompare(b.title, 'it'),
+      genre: (a, b) => ((a.genres || [])[0] || '').localeCompare((b.genres || [])[0] || '', 'it'),
+      rating: (a, b) => (a.rating || 0) - (b.rating || 0),
+      addedAt: (a, b) => a.addedAt.localeCompare(b.addedAt),
+    }[sort];
+    entries = entries.sort((a, b) => cmp(a, b) * dir);
+  }
+  $('#library-filters [name=dir]').disabled = sort === 'default';
 
   const status = $('#library-status');
-  if (!state.library.length) status.textContent = MSG.libraryEmpty;
+  if (!inGroup.length) status.textContent = state.library.length ? 'Nessun contenuto in questa riga.' : MSG.libraryEmpty;
   else if (!entries.length) status.textContent = MSG.noMatch;
-  else status.textContent = `${entries.length} di ${state.library.length} contenuti`;
+  else status.textContent = `${entries.length} di ${inGroup.length} contenuti`;
 
-  $('#library').innerHTML = entries.map((e) => `
-    <article class="card ${e.status === 'ABBANDONATO' ? 'abandoned' : ''}" data-entry="${e.id}">
-      ${posterHtml(e.posterUrl)}
-      <div class="card-body">
-        <div class="card-title">${escapeHtml(e.title)}</div>
-        <div class="card-meta">${badge(e.type)} ${e.year ? `<span>${e.year}</span>` : ''} ${starsHtml(e.rating)}</div>
-        ${statusHtml(e.status)}
-        ${progressHtml(e)}
-        <div class="row"><button class="danger" data-remove>Rimuovi</button></div>
-      </div>
-    </article>`).join('');
+  // con l'ordine predefinito i titoli sono divisi per stato
+  $('#library').innerHTML = sort === 'default'
+    ? group.statuses.map((st) => {
+      const list = entries.filter((e) => e.status === st);
+      return list.length ? `<h3 class="status-head">${STATUS_LABEL[st]} <span class="muted">(${list.length})</span></h3>
+        <div class="grid">${list.map(libraryCardHtml).join('')}</div>` : '';
+    }).join('')
+    : `<div class="grid">${entries.map(libraryCardHtml).join('')}</div>`;
 }
 
 /* ------------------------------------------------------- dashboard (UC-19) */
@@ -1017,13 +1242,16 @@ async function loadPublicProfile(nickname) {
     root.innerHTML = `<div class="notice">${escapeHtml(err.status === 404 ? MSG.profileUnavailable : err.message)}</div>`;
     return;
   }
-  const own = state.user && state.user.nickname.toLowerCase() === p.nickname.toLowerCase();
+  const own = state.user && state.user.id === p.userId;
+  const canReport = state.user && !own; // UC-08 passo 3: Segnala per un altro utente registrato
   root.innerHTML = `
     <div class="public-head">
       <h1>${escapeHtml(p.nickname)}</h1>
       <span class="muted">su WatchTracker dal ${formatDate(p.memberSince)}</span>
       ${own ? '<span class="muted">(questo è il tuo profilo pubblico, visibile a tutti in sola lettura)</span>' : ''}
+      ${canReport ? '<button class="small" id="report-profile">Segnala profilo</button>' : ''}
     </div>
+    <div id="profile-manage"></div>
     ${p.showLibrary ? `<section class="public-section"><h2>Libreria</h2>
       ${p.library.length ? `<div class="grid" id="public-library">${p.library.map((e, i) => `
         <article class="card" data-index="${i}">
@@ -1043,12 +1271,19 @@ async function loadPublicProfile(nickname) {
           ${r.posterUrl ? `<img class="thumb" src="${escapeHtml(r.posterUrl)}" alt="">` : '<span class="thumb"></span>'}
           <div class="body">
             <div class="head"><strong>${escapeHtml(r.title)}</strong> ${badge(r.type)} ${starsHtml(r.rating)}
-              <span class="muted">${formatDate(r.reviewUpdatedAt)}</span></div>
+              <span class="muted">${formatDate(r.reviewUpdatedAt)}</span>
+              ${canReport ? `<button class="link small" data-report-review="${r.entryId}" data-title="${escapeHtml(r.title)}">Segnala</button>` : ''}</div>
             <p class="text">${escapeHtml(r.review)}</p>
           </div>
         </article>`).join('')}</div>` : '<p class="muted">Nessuna recensione pubblicata.</p>'}
     </section>` : ''}`;
   if (p.showStats) renderStats($('#public-stats'), p.stats);
+  // UC-34 su un profilo o su una recensione
+  $('#report-profile')?.addEventListener('click', () => openReport('PROFILO', p.userId, `Profilo di ${p.nickname}`));
+  $$('[data-report-review]', root).forEach((b) => b.addEventListener('click', () =>
+    openReport('RECENSIONE', Number(b.dataset.reportReview), `Recensione di ${p.nickname} su «${b.dataset.title}»`)));
+  // UC-41, UC-42: funzioni del gestore utenti nel profilo di un utente
+  if (state.user?.role === 'GESTORE_UTENTI' && !own) renderProfileManage(p.nickname);
   $('#public-library')?.addEventListener('click', (e) => {
     const card = e.target.closest('.card');
     if (!card) return;
@@ -1074,7 +1309,17 @@ function route() {
     openDetail(contentMatch[1], decodeURIComponent(contentMatch[2]));
     return;
   }
-  const view = /^#\/(search|library|stats|profile)$/.exec(hash)?.[1] || 'search';
+  // UC-25–UC-33: pagine dei gruppi di visione (groups.js)
+  if (routeGroups(hash)) return;
+  // UC-09, UC-35–UC-42: regole, ricorso e area Moderazione (moderation.js)
+  if (routeModeration(hash)) return;
+  const match = /^#\/(search|library|stats|profile)(?:\/(serie|film))?$/.exec(hash);
+  const view = match?.[1] || 'search';
+  const group = view === 'library' ? match?.[2] || null : null;
+  if (group !== state.libraryGroup) {
+    state.libraryGroup = group;
+    $('#library-filters').reset(); // ogni riga si apre con i filtri azzerati
+  }
   if (view !== 'search' && !state.user) {
     showView('search');
     openAuth('login');
@@ -1100,9 +1345,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   bindAuthForm($('#login-form'), '/api/auth/login', 'Bentornato!');
   bindAuthForm($('#register-form'), '/api/auth/register', 'Account creato, benvenuto!', validateRegister);
 
+  $('#search-input').addEventListener('input', (e) => scheduleSearch(e.target.value.trim()));
   $('#search-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    search($('#search-input').value.trim());
+    searchNow($('#search-input').value.trim());
   });
   $('#results').addEventListener('click', (e) => {
     const card = e.target.closest('.card');
@@ -1111,13 +1357,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     openDetail(c.source, c.externalId);
   });
 
-  $('#library').addEventListener('click', (e) => {
+  const onLibraryClick = (e) => {
     const card = e.target.closest('.card');
     if (!card) return;
     const entry = state.library.find((x) => x.id === Number(card.dataset.entry));
     if (e.target.matches('[data-remove]')) removeEntry(entry, false);
     else openDetail(entry.source, entry.externalId);
-  });
+  };
+  $('#library').addEventListener('click', onLibraryClick);
+  $('#library-rows').addEventListener('click', onLibraryClick);
   $('#library-filters').addEventListener('change', renderLibrary);
   $('#library-reset').addEventListener('click', () => { $('#library-filters').reset(); renderLibrary(); });
 
@@ -1151,4 +1399,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   await loadSession();
   await loadLibrary(true);
   route();
+  checkNewEpisodes(); // punto 8: a ogni accesso, anche con la sessione già aperta
+  loadNotifications();
 });
