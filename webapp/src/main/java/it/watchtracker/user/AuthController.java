@@ -5,6 +5,7 @@ import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -17,10 +18,12 @@ public class AuthController {
 
     private final UserService users;
     private final CurrentUser currentUser;
+    private final PasswordResetService passwordReset;
 
-    public AuthController(UserService users, CurrentUser currentUser) {
+    public AuthController(UserService users, CurrentUser currentUser, PasswordResetService passwordReset) {
         this.users = users;
         this.currentUser = currentUser;
+        this.passwordReset = passwordReset;
     }
 
     /** UC-01: registrazione. L'account nasce con libreria vuota e profilo privato. */
@@ -45,6 +48,31 @@ public class AuthController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void logout(HttpSession session) {
         session.invalidate();
+    }
+
+    public record ResetRequest(String email) {}
+
+    public record NewPasswordRequest(String password, String confirmPassword) {}
+
+    public record MessageDto(String message) {}
+
+    /** UC-03 passi 1–3: richiesta del link di recupero. */
+    @PostMapping("/password-reset")
+    public MessageDto requestPasswordReset(@RequestBody ResetRequest request) {
+        return new MessageDto(passwordReset.request(request.email()));
+    }
+
+    /** UC-03 passo 4: il link aperto è ancora valido (UC-03.2)? */
+    @GetMapping("/password-reset/{token}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void checkPasswordReset(@PathVariable String token) {
+        passwordReset.check(token);
+    }
+
+    /** UC-03 passi 5–7: nuova password. */
+    @PostMapping("/password-reset/{token}")
+    public MessageDto resetPassword(@PathVariable String token, @RequestBody NewPasswordRequest request) {
+        return new MessageDto(passwordReset.reset(token, request.password(), request.confirmPassword()));
     }
 
     @GetMapping("/me")

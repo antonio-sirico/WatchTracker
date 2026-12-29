@@ -41,6 +41,26 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 /* ---------------------------------------------------------------- utilità */
 
+/** SDD 3.7.3: connessione con il server interrotta. */
+const CONNESSIONE_NON_RIUSCITA = 'Impossibile contattare il server: controlla la connessione e riprova';
+
+async function richiesta(path, options) {
+  try {
+    return await fetch(path, options);
+  } catch {
+    throw new Error(CONNESSIONE_NON_RIUSCITA);
+  }
+}
+
+/** Messaggio per le risposte di errore senza testo (per esempio una pagina di errore di un proxy). */
+function messaggioErrore(status) {
+  if (status === 401) return 'Devi accedere per usare questa funzione';
+  if (status === 403) return 'Non hai i permessi per eseguire questa operazione';
+  if (status === 404) return 'La pagina o la risorsa richiesta non esiste';
+  if (status >= 500) return 'Si è verificato un errore imprevisto: riprova più tardi';
+  return 'Richiesta non valida';
+}
+
 async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
   let body = options.body;
@@ -50,11 +70,11 @@ async function api(path, options = {}) {
   } else if (typeof body === 'string') {
     headers['Content-Type'] = headers['Content-Type'] || 'application/json';
   }
-  const res = await fetch(path, { credentials: 'same-origin', ...options, headers, body });
+  const res = await richiesta(path, { credentials: 'same-origin', ...options, headers, body });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.message || `Errore ${res.status}`);
+    const err = new Error(data.message || messaggioErrore(res.status));
     err.status = res.status;
     err.fields = data.fields || {};
     // UC-05: finché il nickname non è cambiato le funzioni riservate non sono disponibili
@@ -227,10 +247,91 @@ function openAuth(tab) {
   $('#auth').showModal();
 }
 
+/** tab: login, register oppure, per UC-03, recover, reset e reset-invalid (senza le linguette). */
 function switchTab(tab) {
   $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
+  $('#auth .tabs').classList.toggle('hidden', tab !== 'login' && tab !== 'register');
   $('#login-form').classList.toggle('hidden', tab !== 'login');
   $('#register-form').classList.toggle('hidden', tab !== 'register');
+  $('#recover-form').classList.toggle('hidden', tab !== 'recover');
+  $('#reset-form').classList.toggle('hidden', tab !== 'reset');
+  $('#reset-invalid').classList.toggle('hidden', tab !== 'reset-invalid');
+}
+
+/* ------------------------------------------------------ UC-03 recupero password */
+
+let resetToken = null;
+
+function openRecover() {
+  const form = $('#recover-form');
+  form.reset();
+  showFieldErrors(form, {});
+  $('[data-sent]', form).classList.add('hidden');
+  switchTab('recover');
+  if (!$('#auth').open) $('#auth').showModal();
+}
+
+/** Passo 4: aperto il link ricevuto via e-mail, il modulo compare solo se il link è ancora valido (UC-03.2). */
+async function openReset(token) {
+  resetToken = token;
+  history.replaceState(null, '', '#/search');
+  showView('search');
+  try {
+    await api(`/api/auth/password-reset/${encodeURIComponent(token)}`);
+    $('#reset-form').reset();
+    showFieldErrors($('#reset-form'), {});
+    switchTab('reset');
+  } catch (err) {
+    if (err.status !== 410) { toast(err.message, true); return; }
+    switchTab('reset-invalid');
+  }
+  if (!$('#auth').open) $('#auth').showModal();
+}
+
+function bindPasswordReset() {
+  $('#forgot-password').addEventListener('click', openRecover);
+  $('#reset-again').addEventListener('click', openRecover);
+  $('[data-back-login]').addEventListener('click', () => switchTab('login'));
+
+  const recover = $('#recover-form');
+  recover.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = Object.fromEntries(new FormData(recover).entries());
+    const sent = $('[data-sent]', recover);
+    sent.classList.add('hidden');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email || '')) {
+      showFieldErrors(recover, { fields: { email: 'Inserisci un indirizzo e-mail valido' } });
+      return;
+    }
+    try {
+      const res = await api('/api/auth/password-reset', { method: 'POST', body });
+      showFieldErrors(recover, {});
+      sent.textContent = res.message;
+      sent.classList.remove('hidden');
+    } catch (err) {
+      showFieldErrors(recover, err);
+    }
+  });
+
+  const reset = $('#reset-form');
+  reset.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = Object.fromEntries(new FormData(reset).entries());
+    const fields = validateRegister({ nickname: 'xxx', email: 'a@b.it', ...body });
+    if (Object.keys(fields).length) {
+      showFieldErrors(reset, { fields });
+      return;
+    }
+    try {
+      const res = await api(`/api/auth/password-reset/${encodeURIComponent(resetToken)}`, { method: 'POST', body });
+      resetToken = null;
+      switchTab('login'); // passo 7: il sistema propone l'accesso
+      toast(res.message);
+    } catch (err) {
+      if (err.status === 410) switchTab('reset-invalid');
+      else showFieldErrors(reset, err);
+    }
+  });
 }
 
 /** UC-01 / UC-02: i vincoli della tabella dei dati sono verificati anche lato client. */
@@ -1157,7 +1258,7 @@ async function saveVisibility(e) {
 /** UC-20: il file viene scaricato dal browser. */
 async function exportBackup() {
   try {
-    const res = await fetch('/api/backup/export', { credentials: 'same-origin' });
+    const res = await richiesta('/api/backup/export', { credentials: 'same-origin' });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.message || 'Non è stato possibile creare il backup: riprova più tardi');
@@ -1296,6 +1397,11 @@ async function loadPublicProfile(nickname) {
 
 function route() {
   const hash = location.hash || '#/search';
+  const resetMatch = /^#\/reset\/([A-Za-z0-9_-]+)$/.exec(hash);
+  if (resetMatch) {
+    openReset(resetMatch[1]);
+    return;
+  }
   const publicMatch = /^#\/u\/([^/]+)$/.exec(hash);
   if (publicMatch) {
     showView('public');
@@ -1344,6 +1450,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   bindAuthForm($('#login-form'), '/api/auth/login', 'Bentornato!');
   bindAuthForm($('#register-form'), '/api/auth/register', 'Account creato, benvenuto!', validateRegister);
+  bindPasswordReset();
 
   $('#search-input').addEventListener('input', (e) => scheduleSearch(e.target.value.trim()));
   $('#search-form').addEventListener('submit', (e) => {

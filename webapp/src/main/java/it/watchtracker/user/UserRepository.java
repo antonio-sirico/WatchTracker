@@ -12,6 +12,8 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     boolean existsByEmailIgnoreCase(String email);
 
+    Optional<User> findByEmailIgnoreCase(String email);
+
     /** UC-39: moderatori e gestori utenti. */
     List<User> findByRoleInOrderByNicknameAsc(java.util.Collection<User.Role> roles);
 }

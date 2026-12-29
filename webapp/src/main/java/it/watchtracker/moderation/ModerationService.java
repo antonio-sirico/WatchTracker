@@ -2,6 +2,7 @@ package it.watchtracker.moderation;
 
 import it.watchtracker.common.ApiException;
 import it.watchtracker.group.GroupService;
+import it.watchtracker.mail.EmailService;
 import it.watchtracker.moderation.ModerationDtos.AppealItem;
 import it.watchtracker.moderation.ModerationDtos.AppealView;
 import it.watchtracker.moderation.ModerationDtos.ForwardedItem;
@@ -80,10 +81,11 @@ public class ModerationService {
     private final ContentResolver contents;
     private final NotificationService notifications;
     private final GroupService groups;
+    private final EmailService email;
 
     public ModerationService(ReportRepository reports, SanctionRepository sanctions, AppealRepository appeals,
                              RulesRepository rules, UserRepository users, ContentResolver contents,
-                             NotificationService notifications, GroupService groups) {
+                             NotificationService notifications, GroupService groups, EmailService email) {
         this.reports = reports;
         this.sanctions = sanctions;
         this.appeals = appeals;
@@ -92,6 +94,7 @@ public class ModerationService {
         this.contents = contents;
         this.notifications = notifications;
         this.groups = groups;
+        this.email = email;
     }
 
     /* ------------------------------------------------------------------ UC-34 */
@@ -254,10 +257,13 @@ public class ModerationService {
         }
         String what = profile ? "Il tuo profilo è stato segnalato e il moderatore ha applicato un provvedimento"
                 : "Il tuo contenuto («" + preview(target.text()) + "») è stato rimosso dalla moderazione";
-        notifications.notifyWithLink(author, what + ". Regola violata: " + rule + ". Motivazione: " + reason
-                + ". Provvedimento: " + sanctionText(type, endsAt) + ". Puoi presentare ricorso entro 7 giorni.",
-                "#/appeal/" + sanction.getId());
-        return (profile ? "Provvedimento registrato" : "Contenuto rimosso e provvedimento registrato") + extended;
+        String text = what + ". Regola violata: " + rule + ". Motivazione: " + reason
+                + ". Provvedimento: " + sanctionText(type, endsAt) + ". Puoi presentare ricorso entro 7 giorni.";
+        notifications.notifyWithLink(author, text, "#/appeal/" + sanction.getId());
+        boolean sent = mail(author, "WatchTracker: provvedimento della moderazione", text
+                + "\n\nPer presentare ricorso: " + EmailService.appUrl() + "/#/appeal/" + sanction.getId()); // UC-36 passo 5
+        return (profile ? "Provvedimento registrato" : "Contenuto rimosso e provvedimento registrato") + extended
+                + (sent ? "" : "; " + EmailService.NOT_SENT);
     }
 
     /** UC-36.2: la segnalazione del profilo passa al gestore utenti per UC-41 o UC-42. */
@@ -363,7 +369,8 @@ public class ModerationService {
         notifications.notifyWithLink(author, outcome, "#/appeal/" + s.getId());
         notifications.notify(s.getIssuedBy(), "Il ricorso di " + author.displayName() + " contro il tuo provvedimento è stato "
                 + (request.accept() ? "accolto" : "respinto") + " dal gestore utenti", null);
-        return request.accept() ? "Ricorso accolto" : "Ricorso respinto";
+        boolean sent = mail(author, "WatchTracker: esito del ricorso", outcome); // UC-38 passo 4
+        return (request.accept() ? "Ricorso accolto" : "Ricorso respinto") + (sent ? "" : "; " + EmailService.NOT_SENT);
     }
 
     /** UC-38 passo 3: la sospensione residua è quella più lontana tra i provvedimenti non annullati. */
@@ -500,8 +507,10 @@ public class ModerationService {
                 rep.archive(Report.Outcome.GIA_RIMOSSO, manager);
             }
         }
-        notifications.notify(user, "Il tuo account è stato sospeso in modo permanente. Motivazione: " + r, null);
-        return "Account di " + user.getNickname() + " sospeso in modo permanente";
+        String text = "Il tuo account è stato sospeso in modo permanente. Motivazione: " + r;
+        notifications.notify(user, text, null);
+        boolean sent = mail(user, "WatchTracker: sospensione dell'account", text); // UC-42 passo 5
+        return "Account di " + user.getNickname() + " sospeso in modo permanente" + (sent ? "" : "; " + EmailService.NOT_SENT);
     }
 
     private User target(User manager, Long userId) {
@@ -622,6 +631,10 @@ public class ModerationService {
                 .filter(s -> s.getUser().getId().equals(user.getId()))
                 .filter(s -> s.getType() != Sanction.Type.SOSPENSIONE_PERMANENTE)
                 .orElseThrow(() -> ApiException.notFound("Provvedimento non trovato"));
+    }
+
+    private boolean mail(User to, String subject, String text) {
+        return email.send(to.getEmail(), subject, "Ciao " + to.getNickname() + ",\n\n" + text + "\n");
     }
 
     private static String preview(String text) {

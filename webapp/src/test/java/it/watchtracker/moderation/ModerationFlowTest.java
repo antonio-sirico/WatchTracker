@@ -1,5 +1,6 @@
 package it.watchtracker.moderation;
 
+import static org.hamcrest.Matchers.startsWith;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -154,7 +155,7 @@ class ModerationFlowTest {
         long appealId = appeals.get(0).path("id").asLong();
         send(post("/api/moderation/appeals/" + appealId + "/decision"), martina,
                 "{\"accept\":true,\"reason\":\"La recensione critica il film senza offendere\"}")
-                .andExpect(jsonPath("$.message").value("Ricorso accolto"));
+                .andExpect(jsonPath("$.message").value(startsWith("Ricorso accolto")));
         send(post("/api/moderation/appeals/" + appealId + "/decision"), martina,
                 "{\"accept\":false,\"reason\":\"Seconda decisione sullo stesso ricorso\"}")
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.message").value(ModerationService.APPEAL_DECIDED));

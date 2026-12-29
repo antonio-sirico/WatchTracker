@@ -32,7 +32,7 @@ public final class GroupDtos {
             @NotBlank(message = "Identificativo obbligatorio") @Size(max = 32) String externalId) {}
 
     /** UC-31: proposta scelta dal proprietario tra quelle a pari merito. */
-    public record ChooseRequest(@NotNull Long proposalId) {}
+    public record ChooseRequest(@NotNull(message = "Scegli una delle proposte") Long proposalId) {}
 
     /** UC-32: episodi segnati come visti o non visti; addToLibrary è la risposta a UC-32.1 (null se non chiesta). */
     public record ProgressRequest(
